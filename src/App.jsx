@@ -88,7 +88,7 @@ export default function App() {
 
   // ---------- Paso 1: mapa ----------
   if (S.step === 'map') {
-    const recent = maps.filter(m => Date.now() - m.last < 3 * 864e5 || (m.sets >= 3 && !m.n));
+    const recent = maps;
     const list = (recent.length ? recent : maps).filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase()));
     const byMode = {};
     for (const m of list) (byMode[m.mode] ||= []).push(m);
@@ -96,13 +96,13 @@ export default function App() {
       <Shell>{header}
         <section className="panel">
           <div className="row"><h2>Elige el mapa</h2><input type="search" placeholder="Buscar mapa…" value={q} onChange={e => setQ(e.target.value)} aria-label="Buscar mapa" /></div>
-          <p className="sub">{recent.length ? 'Mapas de Ranked jugados en los últimos 3 días (rotación actual) y mapas de torneos recientes.' : 'Todavía no hay mapas: espera a que termine la primera recogida de partidas.'}</p>
+          <p className="sub">{recent.length ? 'Mapas que están ahora mismo en Ranked (con partidas Masters/Pro en las últimas 24 horas).' : 'Cargando los mapas de Ranked…'}</p>
           {Object.entries(byMode).map(([mode, ms]) => (
             <div key={mode}><h3>{modeName(mode)}</h3>
               <div className="maps">{ms.sort((a, b) => (b.n + b.sets * 50) - (a.n + a.sets * 50)).map(m => (
                 <button key={m.name} className={'map' + (S.map === m.name ? ' sel' : '')} onClick={() => { set({ map: m.name, step: 'bans', bans: [], picks: [] }); setQ(''); }}>
                   {m.id ? <span className="mimg"><img src={mapImg(m.id)} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }} /></span> : <span className="mimg none">{modeName(m.mode)}<br />solo torneos</span>}
-                  <span className="mname">{m.name}</span><span className="mn">{fmt(m.n)} Ranked{m.sets ? ' · ' + fmt(m.sets) + ' pro' : ''}</span>
+                  <span className="mname">{m.name}</span><span className="mn">{fmt(m.n)} partidas Masters/Pro{m.sets ? ' · ' + fmt(m.sets) + ' en torneos' : ''}</span>
                 </button>))}
               </div>
             </div>
@@ -236,7 +236,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
     <div className="rec">
       <Portrait id={e.id} name={names[e.id]} size={52} />
       <div>
-        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small></div>
+        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small>{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>}</div>
         <div className="bar"><span style={{ width: w + '%' }} /></div>
         <div className="why">
           ranked {e.ranked >= 0 ? <b>{sgn(e.ranked)}</b> : <em>{sgn(e.ranked)}</em>} · torneos {e.tour >= 0 ? <b>{sgn(e.tour)}</b> : <em>{sgn(e.tour)}</em>}
@@ -246,7 +246,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
         </div>
         {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
           <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}</div>
+          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}{e.unc > 0.05 ? ' − pocos datos ' + e.unc.toFixed(1) : ''}</div>
         </details>}
       </div>
       <div className="act"><div className="sc">{sgn(e.s)}</div><button onClick={() => onPick(e.id)}>{btn}</button></div>

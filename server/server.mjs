@@ -1,7 +1,7 @@
 // Brawl Draft: servidor local.
 // - Ranked: recoge partidas de la API oficial de Brawl Stars y filtra por nivel (Pro / Masters+).
 // - Torneos: lee de Liquipedia los drafts de Monthly Finals, World Finals, LCQ y Brawl Cup (picks, bans y resultado).
-// - Sirve la app (desde dist/ o, dentro del .exe, desde los recursos empaquetados).
+// - Sirve la app desde dist/ (en el .exe, la ventana de Electron la carga desde aquí).
 // Modos:
 //   normal   → descarga las estadísticas que publica la GitHub Action (24/7) y no necesita clave.
 //   local    → sin URL remota: recoge partidas él mismo con tu clave.
@@ -11,10 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { exec } from 'node:child_process';
-import sea from 'node:sea';
 import zlib from 'node:zlib';
 
-const IS_EXE = sea.isSea();
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
 fs.mkdirSync(DATA, { recursive: true });
@@ -296,13 +294,14 @@ function computeStats() {
   const inc = (o, k, w) => { const e = o[k] || (o[k] = [0, 0]); e[0] += w; e[1]++; };
   const key = (a, b) => (a < b ? a + '-' + b : b + '-' + a);
   const s = { games: 0, pro: 0, global: {}, modes: {}, maps: {}, vs: {}, syn: {} };
+  let newest = 0; for (const g of battles) if (g.t > newest) newest = g.t;
   for (const g of battles) {
     if (T.ok && !(g.r != null && g.r >= T.masters)) continue;
     const isPro = T.ok && g.r >= T.pro;
     s.games++; if (isPro) s.pro++;
     const md = s.modes[g.mode] || (s.modes[g.mode] = {});
-    const mp = s.maps[g.map] || (s.maps[g.map] = { name: g.map, mode: g.mode, id: g.mapId, n: 0, nPro: 0, last: 0, b: {}, bPro: {} });
-    mp.n++; if (isPro) mp.nPro++; if (g.t > mp.last) mp.last = g.t;
+    const mp = s.maps[g.map] || (s.maps[g.map] = { name: g.map, mode: g.mode, id: g.mapId, n: 0, nPro: 0, n24: 0, last: 0, b: {}, bPro: {} });
+    mp.n++; if (newest - g.t < 864e5) mp.n24++; if (isPro) mp.nPro++; if (g.t > mp.last) mp.last = g.t;
     for (const [team, won] of [[g.w, 1], [g.l, 0]]) {
       for (const x of team) { inc(s.global, x, won); inc(md, x, won); inc(mp.b, x, won); if (isPro) inc(mp.bPro, x, won); }
       for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) if (team[i] !== team[j]) inc(s.syn, key(team[i], team[j]), won);
@@ -319,15 +318,9 @@ function computeStats() {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const body = req => new Promise(r => { let d = ''; req.on('data', c => { d += c; if (d.length > 1e4) req.destroy(); }); req.on('end', () => { try { r(JSON.parse(d)); } catch { r({}); } }); });
-const DIST = path.resolve('dist');
+const DIST = path.resolve(process.env.BRAWLDRAFT_DIST || 'dist');
 function serveStatic(u, res) {
   let name = decodeURIComponent(u.pathname).replace(/^\/+/, '') || 'index.html';
-  if (IS_EXE) {
-    let buf;
-    try { buf = sea.getAsset(name); } catch { name = 'index.html'; buf = sea.getAsset(name); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(name)] || 'application/octet-stream' });
-    return res.end(Buffer.from(buf));
-  }
   let f = path.join(DIST, name);
   if (!f.startsWith(DIST) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(DIST, 'index.html');
   if (!fs.existsSync(f)) { res.writeHead(500); return res.end('Falta el build: ejecuta npm start'); }
@@ -360,11 +353,11 @@ const server = http.createServer(async (req, res) => {
   if (u.pathname === '/api/maps') {
     const s = computeStats();
     const out = {};
-    for (const m of Object.values(s.maps)) out[m.name] = { name: m.name, mode: m.mode, id: m.id, n: m.n, last: m.last, sets: 0 };
-    for (const [name, t] of Object.entries(s.tourney.maps)) {
-      const set0 = tourney.sets.find(x => x.map === name);
-      out[name] = out[name] || { name, mode: set0?.mode || '', id: 0, n: 0, last: 0 };
-      out[name].sets = t.sets;
+    // Solo los mapas que están ahora en Ranked: con partidas Masters/Pro en las últimas 24 h
+    const newest = Math.max(0, ...Object.values(s.maps).map(m => m.last));
+    for (const m of Object.values(s.maps)) {
+      const now = m.n24 != null ? m.n24 >= 10 : newest - m.last < 864e5;
+      if (now) out[m.name] = { name: m.name, mode: m.mode, id: m.id, n: m.n, n24: m.n24 || 0, last: m.last, sets: s.tourney.maps[m.name]?.sets || 0 };
     }
     for (const b of battles) if (out[b.map] && !out[b.map].id) out[b.map].id = b.mapId;
     for (const m of Object.values(out)) if (!m.id && remote?.mapIds?.[m.name]) m.id = remote.mapIds[m.name];
@@ -387,7 +380,7 @@ const server = http.createServer(async (req, res) => {
 let timer = null;
 const URL_APP = `http://localhost:${cfg.port}`;
 server.on('error', e => {
-  if (e.code === 'EADDRINUSE') { console.log('Ya estaba abierta: abriendo el navegador.'); openBrowser(); setTimeout(() => process.exit(0), 1500); }
+  if (e.code === 'EADDRINUSE') console.log('El puerto ' + cfg.port + ' ya está en uso.');
   else throw e;
 });
 function openBrowser() { if (process.platform === 'win32') exec(`start "" "${URL_APP}"`); }
@@ -411,7 +404,7 @@ if (COLLECT) collectOnce().then(() => process.exit(0), e => { console.error(e); 
 else server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`Brawl Draft en ${URL_APP}  (cierra esta ventana para apagarla)`);
   console.log(`Datos en ${HOME}`);
-  if ((IS_EXE || process.env.OPEN_BROWSER) && !process.env.NO_BROWSER) openBrowser();
+  if (process.env.OPEN_BROWSER) openBrowser();
   if (cfg.remote) {
     console.log('Estadísticas 24/7 desde ' + cfg.remote);
     loadRemote(); setInterval(loadRemote, 10 * 60e3);

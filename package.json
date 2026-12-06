@@ -6,7 +6,10 @@
   "scripts": {
     "start": "vite build && node server/server.mjs",
     "server": "node server/server.mjs",
-    "dev": "vite"
+    "dev": "vite",
+    "build:server": "esbuild server/server.mjs --bundle --platform=node --target=node20 --format=cjs --outfile=build/server.cjs",
+    "app": "vite build && npm run build:server && electron .",
+    "dist": "vite build && npm run build:server && electron-builder --win portable"
   },
   "dependencies": {
     "react": "18.3.1",
@@ -14,8 +17,32 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
-    "postject": "^1.0.0-alpha.6",
     "vite": "5.4.11"
+  },
+  "main": "electron/main.cjs",
+  "description": "Asistente de draft para Ranked de Brawl Stars",
+  "author": "dgsruben",
+  "build": {
+    "appId": "com.dgsruben.brawldraft",
+    "productName": "Brawl Draft",
+    "files": [
+      "electron/**",
+      "build/server.cjs",
+      "dist/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "portable",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "BrawlDraft.exe"
+    }
   }
 }

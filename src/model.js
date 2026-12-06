@@ -72,7 +72,9 @@ export function makeModel(st, names, nice) {
     }
     let deny = 0;
     if (oppLeft > 0) { let dv = ranked + tour; for (const x of X) dv += M.counter(c, x); deny = 0.25 * Math.max(0, dv); }
-    return { id: c, s: ranked + tour + vs + sy + comp - risk + deny, ranked, tour, vs, sy, comp, risk, deny, reasons, threats, X, Y };
+    // Con pocas partidas en el mapa la cifra es poco fiable: se resta hasta 3 puntos (0 a partir de 150 partidas)
+    const n = M.n(c), unc = 3 * (1 - Math.min(1, n / 150));
+    return { id: c, s: ranked + tour + vs + sy + comp - risk + deny - unc, ranked, tour, vs, sy, comp, risk, deny, unc, n, reasons, threats, X, Y };
   };
 
   // Justificación en frases, con los números que la respaldan.
@@ -103,6 +105,7 @@ export function makeModel(st, names, nice) {
       const r = M.vsRaw(th.id, id);
       L.push({ t: 'Riesgo', s: `aún pueden cogerle ${nice(th.id)}` + (r && r.n >= 20 ? `, que le gana ${P(r.wr)} en ${N(r.n)} partidas` : '') + ' (por eso resta puntos)', v: -th.v * 0.55 });
     }
+    if (e.unc > 0.5) L.push({ t: 'Pocos datos', s: `solo ${N(e.n)} partidas Masters/Pro en este mapa: la cifra aún puede cambiar (−${e.unc.toFixed(1)}). Con la recogida 24/7 se corrige sola.`, v: -e.unc });
     if (e.deny > 0.5) L.push({ t: 'Negar', s: `también sería muy bueno para el rival: cogerlo se lo quita (+${e.deny.toFixed(1)})`, v: e.deny });
     if (e.comp < 0) L.push({ t: 'Líneas', s: `ya tenéis ${role(names[id]).lane === 'm' ? 'otro brawler de medio' : 'dos de lateral'}; encaja peor (${e.comp.toFixed(1)})`, v: e.comp });
     const r = role(names[id]);

@@ -12,8 +12,8 @@ La GitHub Action `Recoger datos` se ejecuta cada 30 minutos, recoge partidas y p
 Necesita el secreto `BS_TOKEN`: una clave de developer.brawlstars.com creada con la IP `45.79.218.79` (proxy de RoyaleAPI, porque los servidores de GitHub cambian de IP).
 
 ## Uso
-Abre `BrawlDraft.exe` y se abre el navegador en http://localhost:5178.
+Abre `BrawlDraft.exe`: es una app de escritorio con su propia ventana. Solo muestra los mapas que están ahora en Ranked.
 
 ## Desarrollo
-- `npm install`, luego `npm start` (build + servidor).
-- `node build-exe.mjs C:\ruta\destino` genera el .exe.
+- `npm install`, luego `npm run app` (app de escritorio) o `npm start` (navegador).
+- `npm run dist` genera `release/BrawlDraft.exe` (portable). En Windows, compílalo desde una ruta corta para evitar errores de NSIS.
