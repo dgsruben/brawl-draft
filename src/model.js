@@ -151,10 +151,27 @@ export function makeModel(st, names, nice) {
     return L;
   };
 
-  M.banList = pool => pool.map(id => {
-    const n = M.n(id), conf = Math.min(1, n / 60), t = M.tour(id);
-    return { id, s: M.ranked(id) * conf + M.pickRate(id) * 12 + t.pts + t.ban * 6 };
-  }).sort((a, b) => b.s - a.s);
+  // Bans según quién tiene first pick. Todo en % de victorias estimado para el rival:
+  //  - El rival tiene first pick: se banea lo que más gana cogido a ciegas (WR en el mapa − lo que se le puede counterear).
+  //  - Nosotros tenemos first pick (el rival tiene last pick): se banea lo que más castiga a lo que vamos a coger
+  //    (WR en el mapa + sus mejores enfrentamientos contra los brawlers más fuertes del mapa).
+  M.banList = (pool, weFirst) => {
+    const likely = [...pool].sort((a, b) => wr(b) - wr(a)).slice(0, 12);
+    return pool.map(id => {
+      const t = M.tour(id), base = wr(id) * 100;
+      let est, why;
+      if (!weFirst) {
+        const fl = M.firstLast(id, pool);
+        est = fl.first; why = { kind: 'first', ex: fl.ex.filter(x => x.v >= 1).slice(0, 2) };
+      } else {
+        const hits = likely.filter(z => z !== id).map(z => ({ id: z, v: M.counter(id, z) })).sort((a, b) => b.v - a.v).slice(0, 2);
+        est = base + hits.reduce((a, h) => a + Math.max(0, h.v), 0) / 3 + M.pos(id, 5);
+        why = { kind: 'last', ex: hits.filter(h => h.v >= 1) };
+      }
+      // los pros también lo banean: pequeño extra (máx. +3 si lo banean en todos los mapas)
+      return { id, est, base, why, s: est + t.ban * 3 };
+    }).sort((a, b) => b.s - a.s);
+  };
 
   M.lanes = list => {
     if (list.length < 3) return null;

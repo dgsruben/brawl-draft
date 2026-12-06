@@ -134,22 +134,27 @@ export default function App() {
 
   // ---------- Paso 2: bans ----------
   if (S.step === 'bans') {
-    const sug = M ? M.banList(brawlers.map(b => b.id).filter(id => !S.bans.includes(id))).slice(0, 8) : [];
+    const sug = M ? M.banList(brawlers.map(b => b.id).filter(id => !S.bans.includes(id)), S.first).slice(0, 8) : [];
     return (
       <Shell>{header}
         <MapBanner info={mapInfo} name={S.map} st={st} />
         <div className="two">
           <section className="panel">
-            <h2>Más fuertes en este mapa</h2>
-            <p className="sub">Según Ranked Masters/Pro de los últimos {status?.days ?? 14} días y lo que más se banea y elige en torneos. Marca los bans de los dos equipos (hasta 6).</p>
+            <div className="seg top"><span className="lbl">¿Quién tiene first pick?</span>
+              <button aria-pressed={S.first} onClick={() => set({ first: true })}>Nosotros</button>
+              <button aria-pressed={!S.first} onClick={() => set({ first: false })}>Rival</button></div>
+            <h2>{S.first ? 'Bans: el rival tiene last pick' : 'Bans: el rival tiene first pick'}</h2>
+            <p className="sub">{S.first
+              ? 'Ellos eligen al final y pueden counterear lo vuestro: banea lo que más gana contra los brawlers fuertes del mapa. El % es su WR estimado como last pick.'
+              : 'Ellos eligen primero: banea lo que más gana cogido a ciegas, difícil de counterear. El % es su WR estimado como first pick.'}
+              {' '}Datos de Ranked Masters/Pro de los últimos {status?.days ?? 14} días y torneos. Marca los bans de los dos equipos (hasta 6).</p>
             {sug.map(e => (
-              <BanSug key={e.id} name={nice(e.id)} wr={M.wr(e.id)} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</>} />
+              <BanSug key={e.id} name={nice(e.id)} wr={M.wr(e.id)} est={e.est} first={!S.first} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>{S.first
+                ? <>De last pick ≈ <b>{e.est.toFixed(1)}%</b> (su WR en el mapa {e.base.toFixed(1)}%{e.why.ex.length ? <> + castiga a {e.why.ex.map(h => { const r = M.vsRaw(e.id, h.id); return nice(h.id) + (r && r.n >= 20 ? ` (le gana ${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' y ')}</> : null})</>
+                : <>De first pick ≈ <b>{e.est.toFixed(1)}%</b> (su WR en el mapa {e.base.toFixed(1)}%{e.why.ex.length ? <> − le pueden counterear con {e.why.ex.map(h => { const r = M.vsRaw(h.id, e.id); return nice(h.id) + (r && r.n >= 20 ? ` (${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' o ')}</> : ' · casi nadie le countera'})</>}<br />Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</>} />
             ))}
             <div className="banrow">{S.bans.map(id => <button key={id} className="ban" onClick={() => choose(id)} title="Quitar ban"><Portrait id={id} name={names[id]} size={40} dim /><span>{nice(id)}</span></button>)}</div>
             <div className="row end">
-              <div className="seg"><span className="lbl">Primer pick</span>
-                <button aria-pressed={S.first} onClick={() => set({ first: true })}>Nosotros</button>
-                <button aria-pressed={!S.first} onClick={() => set({ first: false })}>Rival</button></div>
               <button className="go" onClick={() => set({ step: 'draft', picks: [] })}>Empezar draft</button>
             </div>
           </section>
@@ -249,12 +254,12 @@ export default function App() {
 }
 
 // Sugerencia de ban: por defecto solo nombre y WR; el ojo muestra los datos.
-function BanSug({ name, wr, portrait, onBan, info }) {
+function BanSug({ name, wr, est, first, portrait, onBan, info }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rec">
       {portrait}
-      <div><div className="nm">{name} <small className={'wr ' + wrCls(wr)}>WR {(wr * 100).toFixed(1)}%</small></div>
+      <div><div className="nm">{name} <small className={'wr ' + wrCls(wr)}>WR {(wr * 100).toFixed(1)}%</small> <small className={'wr ' + wrCls(est / 100)} title={first ? 'WR estimado si el rival lo coge de first pick' : 'WR estimado si el rival lo coge de last pick'}>≈{est.toFixed(1)}% de {first ? 'first' : 'last'} pick</small></div>
         {open && <div className="why">{info}</div>}</div>
       <div className="row">
         <button className={'eye' + (open ? ' on' : '')} onClick={() => setOpen(o => !o)} title={open ? 'Ocultar datos' : 'Ver datos'} aria-label={open ? 'Ocultar datos' : 'Ver datos'} aria-pressed={open}>
