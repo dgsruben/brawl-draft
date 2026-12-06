@@ -1,0 +1,21 @@
+{
+  "name": "brawl-draft",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "vite build && node server/server.mjs",
+    "server": "node server/server.mjs",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.3.4",
+    "esbuild": "^0.24.0",
+    "postject": "^1.0.0-alpha.6",
+    "vite": "5.4.11"
+  }
+}

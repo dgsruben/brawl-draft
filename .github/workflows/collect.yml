@@ -1,0 +1,53 @@
+name: Recoger datos
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cargar datos anteriores
+        run: |
+          if git ls-remote --exit-code --heads origin data >/dev/null; then
+            git clone --depth 1 --branch data "https://github.com/${GITHUB_REPOSITORY}.git" state
+            rm -rf state/.git
+          else
+            mkdir -p state
+          fi
+
+      - name: Recoger Ranked Masters/Pro y torneos
+        env:
+          COLLECT_ONCE: '1'
+          BRAWLDRAFT_HOME: ${{ github.workspace }}/state
+          BS_TOKEN: ${{ secrets.BS_TOKEN }}
+          BS_API: proxy
+        run: node server/server.mjs
+
+      - name: Publicar en la rama data
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd state
+          git init -q -b data
+          git config user.name "dgsruben"
+          git config user.email "183534543+dgsruben@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Actualizar datos"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data

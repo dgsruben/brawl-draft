@@ -1,0 +1,331 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { makeModel } from './model.js';
+import { CLS, role, modeName, TIPS, img, mapImg } from './roles.js';
+
+const KEY = 'draftRanked.v2';
+const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'] };
+const loadState = () => { try { return { ...initial, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return initial; } };
+const ORDER = first => (first ? ['A', 'B', 'B', 'A', 'A', 'B'] : ['B', 'A', 'A', 'B', 'B', 'A']);
+const wrCls = w => (w >= 0.53 ? 'hi' : w >= 0.48 ? 'mid' : 'lo');
+const pct = x => (x * 100).toFixed(1) + '%';
+const sgn = x => (x >= 0 ? '+' : '') + x.toFixed(1);
+const ago = t => { if (!t) return 'nunca'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'ahora' : m < 60 ? `hace ${m} min` : `hace ${Math.round(m / 60)} h`; };
+const fmt = n => n.toLocaleString('es-ES');
+
+function Portrait({ id, name, size = 48, dim }) {
+  const [bad, setBad] = useState(false);
+  const col = CLS[role(name).c][1];
+  return (
+    <span className="por" style={{ width: size, height: size, '--c': col, opacity: dim ? 0.35 : 1 }}>
+      {!bad ? <img src={img(id)} alt="" loading="lazy" onError={() => setBad(true)} /> : <b>{(name || '?').slice(0, 2)}</b>}
+    </span>
+  );
+}
+
+export default function App() {
+  const [S, setS] = useState(loadState);
+  const [status, setStatus] = useState(null);
+  const [brawlers, setBrawlers] = useState([]);
+  const [maps, setMaps] = useState([]);
+  const [st, setSt] = useState(null);
+  const [q, setQ] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const set = patch => setS(s => ({ ...s, ...(typeof patch === 'function' ? patch(s) : patch) }));
+  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* sin almacenamiento */ } }, [S]);
+
+  useEffect(() => {
+    const tick = () => {
+      fetch('/api/status').then(r => r.json()).then(setStatus).catch(() => setStatus({ offline: true }));
+      fetch('/api/maps').then(r => r.json()).then(setMaps).catch(() => {});
+      fetch('/api/brawlers').then(r => r.json()).then(setBrawlers).catch(() => {});
+    };
+    tick(); const t = setInterval(tick, 20000); return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (!S.map) { setSt(null); return; }
+    fetch('/api/stats?map=' + encodeURIComponent(S.map)).then(r => (r.ok ? r.json() : null)).then(setSt).catch(() => setSt(null));
+  }, [S.map, status?.lastRun]);
+
+  const names = useMemo(() => Object.fromEntries(brawlers.map(b => [b.id, b.name])), [brawlers]);
+  const nice = id => { const n = names[id] || '?'; return n.toLowerCase().replace(/(^|[\s-])\S/g, c => c.toUpperCase()); };
+  const M = useMemo(() => (st && brawlers.length ? makeModel(st, names, nice) : null), [st, names]);
+  const allIds = brawlers.map(b => b.id);
+
+  if (status?.offline) return <Shell><div className="panel"><h2>No hay servidor</h2><p>Arranca la app con <code>npm start</code> y abre <code>http://localhost:5178</code>.</p></div></Shell>;
+  if (status && !status.hasToken) return <Shell><Setup /></Shell>;
+  const keyProblem = !!(status && !status.remote && status.lastError && status.lastError.startsWith('403'));
+
+  const order = ORDER(S.first);
+  const idx = S.picks.length;
+  const cur = S.step === 'draft' && idx < 6 ? order[idx] : null;
+  const A = S.picks.filter(p => p.t === 'A').map(p => p.id);
+  const B = S.picks.filter(p => p.t === 'B').map(p => p.id);
+  const taken = new Set([...S.bans, ...S.picks.map(p => p.id)]);
+  const pool = brawlers.map(b => b.id).filter(id => !taken.has(id));
+  const mapInfo = maps.find(m => m.name === S.map);
+
+  const choose = id => {
+    if (S.step === 'bans') set(s => ({ bans: s.bans.includes(id) ? s.bans.filter(x => x !== id) : s.bans.length < 6 ? [...s.bans, id] : s.bans }));
+    else if (S.step === 'draft' && idx < 6 && !taken.has(id)) set(s => ({ picks: [...s.picks, { t: order[s.picks.length], id }] }));
+    setQ('');
+  };
+
+  const header = (
+    <header className="top">
+      <div>
+        <h1>Draft Ranked</h1>
+        <DataLine status={status} st={st} />
+      </div>
+      <nav className="steps">
+        {[['map', '1 · Mapa'], ['bans', '2 · Bans'], ['draft', '3 · Draft']].map(([k, l]) => (
+          <button key={k} aria-pressed={S.step === k} disabled={k !== 'map' && !S.map} onClick={() => set({ step: k })}>{l}</button>
+        ))}
+        {!status?.remote && <button aria-pressed={showKey} onClick={() => setShowKey(v => !v)}>Clave API</button>}
+      </nav>
+      {(showKey || keyProblem) && <div style={{ flexBasis: '100%' }}><Setup again problem={keyProblem} status={status} /></div>}
+    </header>
+  );
+
+  // ---------- Paso 1: mapa ----------
+  if (S.step === 'map') {
+    const recent = maps.filter(m => Date.now() - m.last < 3 * 864e5 || (m.sets >= 3 && !m.n));
+    const list = (recent.length ? recent : maps).filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase()));
+    const byMode = {};
+    for (const m of list) (byMode[m.mode] ||= []).push(m);
+    return (
+      <Shell>{header}
+        <section className="panel">
+          <div className="row"><h2>Elige el mapa</h2><input type="search" placeholder="Buscar mapa…" value={q} onChange={e => setQ(e.target.value)} aria-label="Buscar mapa" /></div>
+          <p className="sub">{recent.length ? 'Mapas de Ranked jugados en los últimos 3 días (rotación actual) y mapas de torneos recientes.' : 'Todavía no hay mapas: espera a que termine la primera recogida de partidas.'}</p>
+          {Object.entries(byMode).map(([mode, ms]) => (
+            <div key={mode}><h3>{modeName(mode)}</h3>
+              <div className="maps">{ms.sort((a, b) => (b.n + b.sets * 50) - (a.n + a.sets * 50)).map(m => (
+                <button key={m.name} className={'map' + (S.map === m.name ? ' sel' : '')} onClick={() => { set({ map: m.name, step: 'bans', bans: [], picks: [] }); setQ(''); }}>
+                  {m.id ? <span className="mimg"><img src={mapImg(m.id)} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }} /></span> : <span className="mimg none">{modeName(m.mode)}<br />solo torneos</span>}
+                  <span className="mname">{m.name}</span><span className="mn">{fmt(m.n)} Ranked{m.sets ? ' · ' + fmt(m.sets) + ' pro' : ''}</span>
+                </button>))}
+              </div>
+            </div>
+          ))}
+        </section>
+      </Shell>
+    );
+  }
+
+  const grid = (
+    <section className="panel picker">
+      <div className="row"><h2>{S.step === 'bans' ? `Bans ${S.bans.length}/6` : cur === 'A' ? 'Nuestro pick' : cur === 'B' ? 'Pick del rival' : 'Draft completo'}</h2>
+        <input type="search" placeholder="Buscar brawler…" value={q} onChange={e => setQ(e.target.value)} aria-label="Buscar brawler"
+          onKeyDown={e => { if (e.key === 'Enter') { const f = brawlers.find(b => b.name.toLowerCase().includes(q.toLowerCase()) && (S.step === 'bans' || !taken.has(b.id))); if (f) choose(f.id); } }} /></div>
+      <div className="chips">
+        {[...brawlers].sort((a, b) => a.name.localeCompare(b.name)).filter(b => !q || b.name.toLowerCase().includes(q.toLowerCase())).map(b => {
+          const banned = S.bans.includes(b.id), picked = S.picks.some(p => p.id === b.id);
+          const off = S.step === 'bans' ? picked : taken.has(b.id) || idx >= 6;
+          return (
+            <button key={b.id} className={'chip' + (banned ? ' banned' : '')} disabled={off} onClick={() => choose(b.id)} title={nice(b.id)}>
+              <Portrait id={b.id} name={b.name} size={44} /><span>{nice(b.id)}</span>
+              {M && <small className={'wr ' + wrCls(M.wr(b.id))}>{pct(M.wr(b.id))}</small>}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  // ---------- Paso 2: bans ----------
+  if (S.step === 'bans') {
+    const sug = M ? M.banList(brawlers.map(b => b.id).filter(id => !S.bans.includes(id))).slice(0, 8) : [];
+    return (
+      <Shell>{header}
+        <MapBanner info={mapInfo} name={S.map} st={st} />
+        <div className="two">
+          <section className="panel">
+            <h2>Más fuertes en este mapa</h2>
+            <p className="sub">Según Ranked Masters/Pro de los últimos {status?.days ?? 14} días y lo que más se banea y elige en torneos. Marca los bans de los dos equipos (hasta 6).</p>
+            {sug.map(e => (
+              <div className="rec" key={e.id}>
+                <Portrait id={e.id} name={names[e.id]} />
+                <div><div className="nm">{nice(e.id)}</div><div className="why">Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</div></div>
+                <button onClick={() => choose(e.id)}>Banear</button>
+              </div>
+            ))}
+            <div className="banrow">{S.bans.map(id => <button key={id} className="ban" onClick={() => choose(id)} title="Quitar ban"><Portrait id={id} name={names[id]} size={40} dim /><span>{nice(id)}</span></button>)}</div>
+            <div className="row end">
+              <div className="seg"><span className="lbl">Primer pick</span>
+                <button aria-pressed={S.first} onClick={() => set({ first: true })}>Nosotros</button>
+                <button aria-pressed={!S.first} onClick={() => set({ first: false })}>Rival</button></div>
+              <button className="go" onClick={() => set({ step: 'draft', picks: [] })}>Empezar draft</button>
+            </div>
+          </section>
+          {grid}
+        </div>
+      </Shell>
+    );
+  }
+
+  // ---------- Paso 3: draft ----------
+  const la = M && M.lanes(A), lb = M && M.lanes(B);
+  let recTitle = '', recSub = '', recs = null;
+  if (!M) { recTitle = 'Sin datos'; recSub = 'Aún no hay partidas de este mapa.'; }
+  else if (cur === 'A') {
+    const left = order.slice(idx + 1).filter(t => t === 'B').length;
+    recTitle = 'Qué coger ahora';
+    recSub = left ? `Después eligen ${left} rival${left > 1 ? 'es' : ''}: se resta lo fácil de counterear cada opción.` : 'Último pick: sin riesgo de counter, el mejor contra lo que ya tienen.';
+    recs = pool.map(c => M.evalPick(c, A, B, left, pool)).sort((a, b) => b.s - a.s).slice(0, 7).map((e, i) => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Elegir" why={M.explain(e, S.map, allIds)} open={i === 0} />);
+  } else if (cur === 'B') {
+    const left = order.slice(idx + 1).filter(t => t === 'A').length;
+    recTitle = 'Lo que puede coger el rival';
+    recSub = 'Sus mejores opciones y vuestra respuesta a cada una. Registra lo que cojan de verdad.';
+    recs = pool.map(c => M.evalPick(c, B, A, left, pool)).sort((a, b) => b.s - a.s).slice(0, 6).map(e => {
+      const resp = pool.filter(z => z !== e.id).map(z => ({ z, v: M.base(z) + M.counter(z, e.id) })).sort((a, b) => b.v - a.v)[0];
+      return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Lo coge" extra={resp && <>vuestra respuesta: <b>{nice(resp.z)}</b></>} why={M.explain(e, S.map, allIds)} />;
+    });
+  } else if (idx >= 6) {
+    let mu = 0; for (const a of A) for (const b of B) mu += M.counter(a, b);
+    const ta = A.reduce((s, id) => s + M.base(id), 0), tb = B.reduce((s, id) => s + M.base(id), 0);
+    const tot = (ta - tb) / 3 + mu / 3;
+    recTitle = 'Resumen del draft'; recSub = 'Ventaja estimada en puntos de winrate (positiva = a vuestro favor).';
+    recs = <><p className="big" style={{ color: tot >= 0 ? 'var(--grn)' : 'var(--red)' }}>{sgn(tot)}</p><p className="why">Fuerza en el mapa: nosotros {sgn(ta)} · rival {sgn(tb)} · enfrentamientos {sgn(mu)}</p></>;
+  }
+
+  const slots = (t, list, lanes) => {
+    let k = 0;
+    return order.map((tt, i) => {
+      if (tt !== t) return null;
+      const j = k++; const p = S.picks[i]; const now = cur && i === idx;
+      return (
+        <div key={i} className={'slot' + (now ? ' now' : '')}>
+          {p ? <Portrait id={p.id} name={names[p.id]} size={56} /> : <span className="por empty" style={{ width: 56, height: 56 }}>?</span>}
+          <div><div className="who">{t === 'A' ? S.names[j] : 'Rival ' + (j + 1)} · pick {i + 1}</div>
+            <div className="bn">{p ? nice(p.id) : now ? 'Eligiendo…' : '—'}</div>
+            {p && lanes && <div className="lane">{lanes[j]}</div>}</div>
+        </div>
+      );
+    });
+  };
+
+  return (
+    <Shell>{header}
+      <section className="board">
+        <div className="team b"><h2>Nosotros</h2>{slots('A', A, la)}</div>
+        <div className="mid">
+          <div className="turn"><div className="sub">{mapInfo ? `${S.map} · ${modeName(mapInfo.mode)}` : S.map}</div>
+            <div className="disp" style={{ color: cur === 'A' ? '#8ec2ff' : cur === 'B' ? '#ff9aab' : 'var(--yel)' }}>{cur === 'A' ? 'Os toca elegir' : cur === 'B' ? 'Elige el rival' : '¡A jugar!'}</div></div>
+          <div className="order">{order.map((t, i) => <i key={i} className={(i < idx ? 'done' : '') + (i === idx ? ' cur' : '')} style={{ background: t === 'A' ? 'var(--blue)' : 'var(--red)' }}>{i + 1}</i>)}</div>
+          <div className="banrow small">{S.bans.map(id => <Portrait key={id} id={id} name={names[id]} size={34} dim />)}</div>
+          <div className="row center"><button onClick={() => set(s => ({ picks: s.picks.slice(0, -1) }))} disabled={!idx}>Deshacer</button>
+            <button onClick={() => set({ step: 'map', map: null, bans: [], picks: [] })}>Nueva partida</button></div>
+        </div>
+        <div className="team r"><h2>Rival</h2>{slots('B', B, lb)}</div>
+      </section>
+      <div className="two">
+        <section className="panel"><h2>{recTitle}</h2><p className="sub">{recSub}</p>{recs}</section>
+        {grid}
+      </div>
+      {M && A.length > 0 && <Plan A={A} B={B} la={la} lb={lb} M={M} S={S} nice={nice} names={names} mode={mapInfo?.mode} />}
+      <details className="panel names"><summary>Nombres del equipo</summary>
+        <div className="row">{[0, 1, 2].map(i => <label key={i}>Pick {i + 1}<input value={S.names[i]} onChange={e => set(s => { const n = [...s.names]; n[i] = e.target.value.slice(0, 20); return { names: n }; })} /></label>)}</div>
+      </details>
+    </Shell>
+  );
+}
+
+function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
+  const w = Math.max(6, Math.min(100, 50 + e.s * 5));
+  return (
+    <div className="rec">
+      <Portrait id={e.id} name={names[e.id]} size={52} />
+      <div>
+        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small></div>
+        <div className="bar"><span style={{ width: w + '%' }} /></div>
+        <div className="why">
+          ranked {e.ranked >= 0 ? <b>{sgn(e.ranked)}</b> : <em>{sgn(e.ranked)}</em>} · torneos {e.tour >= 0 ? <b>{sgn(e.tour)}</b> : <em>{sgn(e.tour)}</em>}
+          {e.reasons.map((r, i) => <span key={i}> · {r.k === 'gana' ? <b>gana a {nice(r.id)}</b> : r.k === 'pierde' ? <em>pierde con {nice(r.id)}</em> : <>combina con {nice(r.id)}</>}</span>)}
+          {e.threats.length > 0 && <span> · <em>riesgo: {e.threats.map(t => nice(t.id)).join(', ')}</em></span>}
+          {extra && <span> · {extra}</span>}
+        </div>
+        {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
+          <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
+          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}</div>
+        </details>}
+      </div>
+      <div className="act"><div className="sc">{sgn(e.s)}</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
+    </div>
+  );
+}
+
+function Plan({ A, B, la, lb, M, S, nice, names, mode }) {
+  const mirror = { 'Lateral izq.': 'Lateral der.', 'Lateral der.': 'Lateral izq.', 'Medio': 'Medio' };
+  const focus = B.length ? B.map(e => ({ e, v: A.reduce((s, a) => s + M.counter(e, a) + M.base(e) / 3, 0) })).sort((a, b) => b.v - a.v)[0] : null;
+  return (
+    <section className="panel"><h2>Plan de partida</h2>
+      <p className="sub">{la ? 'Líneas según el rol de cada brawler y el mejor reparto contra sus líneas.' : 'Las líneas salen cuando tengáis los 3 picks.'}</p>
+      <div className="plan">
+        {A.map((id, i) => {
+          const lane = la ? la[i] : null; const e = lane && lb ? B[lb.indexOf(mirror[lane])] : null; const v = e ? M.counter(id, e) : 0;
+          const bad = B.filter(x => M.counter(x, id) > 1);
+          return (
+            <div className="lane-card" key={id}><Portrait id={id} name={names[id]} size={56} />
+              <div><div className="who">{S.names[i]}</div><div className="disp">{nice(id)}{lane ? ' · ' + lane : ''}</div>
+                <div className="why">{e && <>Enfrente: <b>{nice(e)}</b> ({sgn(v)}){v < -1 ? ' · juega con apoyo, no lo busques solo' : v > 1 ? ' · línea favorable, presiona' : ''}</>}
+                  {bad.length > 0 && <><br />Cuidado con: <em>{bad.map(nice).join(', ')}</em></>}</div></div></div>
+          );
+        })}
+        {focus && <div className="lane-card"><Portrait id={focus.e} name={names[focus.e]} size={56} /><div><div className="who">Foco</div><div className="disp">Matad primero a {nice(focus.e)}</div><div className="why">Es el que más daño hace a vuestro equipo según los datos.</div></div></div>}
+      </div>
+      {mode && TIPS[mode] && <ul className="tips">{TIPS[mode].map(t => <li key={t}>{t}</li>)}</ul>}
+    </section>
+  );
+}
+
+function MapBanner({ info, name, st }) {
+  return (
+    <section className="banner">
+      {info?.id ? <img src={mapImg(info.id)} alt="" onError={e => { e.currentTarget.style.display = 'none'; }} /> : null}
+      <div><div className="sub">{info ? modeName(info.mode) : ''}</div><h2>{name}</h2><div className="sub">{st ? 'Ranked Masters/Pro: ' + fmt(st.games) + ' partidas (' + fmt(st.gamesPro || 0) + ' Pro) · Torneos: ' + fmt(st.t?.sets || 0) + ' mapas jugados por equipos pro' : 'Cargando estadísticas…'}</div></div>
+    </section>
+  );
+}
+
+function DataLine({ status, st }) {
+  if (!status) return <div className="sub">Conectando…</div>;
+  const warn = status.games < 3000;
+  const t = status.tourney || {};
+  return (
+    <div className="sub">
+      <span className={warn ? 'warnTxt' : 'okTxt'}>{fmt(status.games)} partidas Ranked Masters/Pro</span> ({fmt(status.gamesPro || 0)} Pro) · últimos {status.days} días · actualizado {ago(status.lastRun)}{status.remote ? ' (se recogen 24/7 en GitHub)' : ''}
+      {status.running && ` · recogiendo ${status.progress}%`}
+      <br /><span className={t.sets ? 'okTxt' : 'warnTxt'}>{fmt(t.sets || 0)} mapas de torneo</span> del último año, lo reciente pesa más (World Finals, Monthly Finals, LCQ, Brawl Cup; {fmt(t.total || 0)} en el histórico) · {status.tourneyRunning ? 'descargando…' : 'actualizado ' + ago(t.fetched)}
+      {status.lastError && <><br /><span className="warnTxt">Ranked: {status.lastError}</span></>}
+      {status.tourneyError && <><br /><span className="warnTxt">Torneos: {status.tourneyError}</span></>}
+      {status.tiers && !status.tiers.ok && status.games > 0 && <><br /><span className="warnTxt">Rango aún sin verificar: hasta detectar partidas Pro se usan todas las partidas Ranked recogidas.</span></>}
+      {warn && !status.running && <> · con menos de 3.000 partidas, las cifras de Ranked son orientativas</>}
+    </div>
+  );
+}
+
+function Setup({ again, problem, status }) {
+  const [tok, setTok] = useState('');
+  const [msg, setMsg] = useState('');
+  const [ip, setIp] = useState(null);
+  useEffect(() => { fetch('/api/myip').then(r => r.json()).then(setIp).catch(() => {}); }, []);
+  const proxyIp = ip?.proxyIp || status?.proxyIp || '45.79.218.79';
+  const save = () => fetch('/api/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok.trim() }) })
+    .then(r => r.json()).then(d => setMsg(d.ok ? 'Guardada. Empezando a recoger partidas…' : d.error || 'Error')).catch(() => setMsg('No se pudo guardar'));
+  return (
+    <section className="panel setup"><h1>{problem ? 'La clave no funciona desde tu IP' : again ? 'Clave de la API' : 'Falta tu clave de la API'}</h1>
+      <p>Los datos de Ranked Masters/Pro salen de la API oficial de Supercell. La clave es gratis y se hace una vez:</p>
+      <ol>
+        <li>Entra en <a href="https://developer.brawlstars.com" target="_blank" rel="noreferrer">developer.brawlstars.com</a> y crea una cuenta.</li>
+        <li>En <b>My Account → Create New Key</b>, en “Allowed IP addresses” pon <b>las dos</b>: tu IP {ip?.ip ? <code>{ip.ip}</code> : '(busca “cuál es mi ip”)'} y <code>{proxyIp}</code>.</li>
+        <li>Con la segunda IP, si tu IP de casa cambia, la app pasa sola por el proxy de RoyaleAPI y no vuelve a fallar.</li>
+        <li>Pégala aquí:</li>
+      </ol>
+      <div className="row"><input style={{ flex: 1 }} value={tok} onChange={e => setTok(e.target.value)} placeholder="eyJ0eXAiOiJKV1Qi…" aria-label="Clave de la API" /><button className="go" onClick={save}>Guardar</button></div>
+      {msg && <p className="okTxt">{msg}</p>}
+      <p className="sub">Conexión actual: {status?.apiMode === 'proxy' ? 'por el proxy de RoyaleAPI' : 'directa a Supercell'}. Los datos de torneos se descargan aunque no haya clave.</p>
+    </section>
+  );
+}
+
+function Shell({ children }) { return <div className="wrap">{children}</div>; }
