@@ -29,7 +29,7 @@ const cfg = {
   token: process.env.BS_TOKEN || conf.token || '',
   port: +(process.env.PORT || conf.port || 5178),
   days: +(conf.days || 14),
-  perCycle: +(conf.playersPerCycle || 1500),
+  perCycle: +(process.env.PLAYERS_PER_CYCLE || conf.playersPerCycle || 1500),
   every: +(conf.cycleMinutes || 20),
   countries: conf.countries || ['global', 'es', 'mx', 'us', 'br', 'fr', 'de', 'ar', 'it', 'kr', 'jp'],
   types: new Set(conf.battleTypes || ['soloRanked']),
@@ -136,7 +136,7 @@ async function cycle() {
       .filter(e => Date.now() - e[1][0] > 20 * 60e3).slice(0, cfg.perCycle).map(e => e[0]);
     let i = 0;
     const worker = async () => { while (i < todo.length) { const t = todo[i++]; await crawl(t); status.progress = Math.round(100 * i / todo.length); } };
-    await Promise.all(Array.from({ length: 8 }, worker));
+    await Promise.all(Array.from({ length: +(process.env.WORKERS || 8) }, worker));
   } catch (e) { status.lastError = e.message; }
   const cutoff = Date.now() - cfg.days * 864e5;
   battles = battles.filter(b => b.t >= cutoff);

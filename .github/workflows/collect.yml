@@ -38,6 +38,8 @@ jobs:
           BRAWLDRAFT_HOME: ${{ github.workspace }}/state
           BS_TOKEN: ${{ secrets.BS_TOKEN }}
           BS_API: proxy
+          PLAYERS_PER_CYCLE: '6000'
+          WORKERS: '10'
         run: node server/server.mjs
 
       - name: Publicar en la rama data
