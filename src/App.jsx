@@ -124,7 +124,7 @@ export default function App() {
           return (
             <button key={b.id} className={'chip' + (banned ? ' banned' : '')} disabled={off} onClick={() => choose(b.id)} title={nice(b.id)}>
               <Portrait id={b.id} name={b.name} size={44} /><span>{nice(b.id)}</span>
-              {M && <small className={'wr ' + wrCls(M.wr(b.id))}>{pct(M.wr(b.id))}</small>}
+              {M && M.n(b.id) > 0 && <small className={'wr ' + wrCls(M.wrC(b.id))} title={fmt(M.n(b.id)) + ' partidas'}>{pct(M.wrRaw(b.id))}</small>}
             </button>
           );
         })}
@@ -149,9 +149,9 @@ export default function App() {
               : 'Ellos eligen primero: banea lo que más gana cogido a ciegas, difícil de counterear. El % es su WR estimado como first pick.'}
               {' '}Datos de Ranked Masters/Pro de los últimos {status?.days ?? 14} días y torneos. Marca los bans de los dos equipos (hasta 6).</p>
             {sug.map(e => (
-              <BanSug key={e.id} name={nice(e.id)} wr={M.wr(e.id)} est={e.est} first={!S.first} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>{S.first
-                ? <>De last pick ≈ <b>{e.est.toFixed(1)}%</b> (su WR en el mapa {e.base.toFixed(1)}%{e.why.ex.length ? <> + castiga a {e.why.ex.map(h => { const r = M.vsRaw(e.id, h.id); return nice(h.id) + (r && r.n >= 20 ? ` (le gana ${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' y ')}</> : null})</>
-                : <>De first pick ≈ <b>{e.est.toFixed(1)}%</b> (su WR en el mapa {e.base.toFixed(1)}%{e.why.ex.length ? <> − le pueden counterear con {e.why.ex.map(h => { const r = M.vsRaw(h.id, e.id); return nice(h.id) + (r && r.n >= 20 ? ` (${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' o ')}</> : ' · casi nadie le countera'})</>}<br />Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</>} />
+              <BanSug key={e.id} name={nice(e.id)} wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} est={e.est} first={!S.first} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>{S.first
+                ? <>De last pick ≈ <b>{e.est.toFixed(1)}%</b> (WR real {pct(M.wrRaw(e.id) || 0)} en {fmt(M.n(e.id))} partidas{e.why.ex.length ? <> + castiga a {e.why.ex.map(h => { const r = M.vsRaw(e.id, h.id); return nice(h.id) + (r && r.n >= 20 ? ` (le gana ${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' y ')}</> : null})</>
+                : <>De first pick ≈ <b>{e.est.toFixed(1)}%</b> (WR real {pct(M.wrRaw(e.id) || 0)} en {fmt(M.n(e.id))} partidas{e.why.ex.length ? <> − le pueden counterear con {e.why.ex.map(h => { const r = M.vsRaw(h.id, e.id); return nice(h.id) + (r && r.n >= 20 ? ` (${pct(r.wr)} en ${fmt(r.n)})` : ''); }).join(' o ')}</> : ' · casi nadie le countera'})</>}<br />Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</>} />
             ))}
             <div className="banrow">{S.bans.map(id => <button key={id} className="ban" onClick={() => choose(id)} title="Quitar ban"><Portrait id={id} name={names[id]} size={40} dim /><span>{nice(id)}</span></button>)}</div>
             <div className="row end">
@@ -253,13 +253,19 @@ export default function App() {
   );
 }
 
+// WR real en el mapa y cuántas partidas lo respaldan; el color sale del WR seguro (con pocas partidas no sale verde)
+function WrBadge({ wr, n, wrc }) {
+  if (!n) return <small className="wr lo">sin partidas</small>;
+  return <small className={'wr ' + wrCls(wrc)} title="Winrate real en Ranked Masters/Pro en este mapa">WR {(wr * 100).toFixed(1)}% · {n.toLocaleString('es-ES')} partidas</small>;
+}
+
 // Sugerencia de ban: por defecto solo nombre y WR; el ojo muestra los datos.
-function BanSug({ name, wr, est, first, portrait, onBan, info }) {
+function BanSug({ name, wr, n, wrc, est, first, portrait, onBan, info }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rec">
       {portrait}
-      <div><div className="nm">{name} <small className={'wr ' + wrCls(wr)}>WR {(wr * 100).toFixed(1)}%</small> <small className={'wr ' + wrCls(est / 100)} title={first ? 'WR estimado si el rival lo coge de first pick' : 'WR estimado si el rival lo coge de last pick'}>≈{est.toFixed(1)}% de {first ? 'first' : 'last'} pick</small></div>
+      <div><div className="nm">{name} <WrBadge wr={wr} n={n} wrc={wrc} /> <small className={'wr ' + wrCls(est / 100)} title={first ? 'WR estimado si el rival lo coge de first pick' : 'WR estimado si el rival lo coge de last pick'}>≈{est.toFixed(1)}% de {first ? 'first' : 'last'} pick</small></div>
         {open && <div className="why">{info}</div>}</div>
       <div className="row">
         <button className={'eye' + (open ? ' on' : '')} onClick={() => setOpen(o => !o)} title={open ? 'Ocultar datos' : 'Ver datos'} aria-label={open ? 'Ocultar datos' : 'Ver datos'} aria-pressed={open}>
@@ -277,7 +283,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
     <div className="rec">
       <Portrait id={e.id} name={names[e.id]} size={52} />
       <div>
-        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small>{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>} <small className={'wr ' + wrCls(e.est / 100)} title="WR estimado si se coge en esta posición del draft">≈{e.est.toFixed(1)}% aquí</small></div>
+        <div className="nm">{nice(e.id)} <WrBadge wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} />{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>} <small className={'wr ' + wrCls(e.est / 100)} title="WR estimado si se coge en esta posición del draft">≈{e.est.toFixed(1)}% aquí</small></div>
         <div className="bar"><span style={{ width: w + '%' }} /></div>
         <div className="why">
           ranked {e.ranked >= 0 ? <b>{sgn(e.ranked)}</b> : <em>{sgn(e.ranked)}</em>} · torneos {e.tour >= 0 ? <b>{sgn(e.tour)}</b> : <em>{sgn(e.tour)}</em>}

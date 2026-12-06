@@ -182,10 +182,32 @@ function blocks(text, open) { // devuelve el contenido de cada {{open ... }} res
 }
 const field = (s, k) => { const m = s.match(new RegExp('\\|\\s*' + k + '\\s*=\\s*([^|\\n}]*)')); return m ? m[1].trim() : ''; };
 
+// Partidos de semifinales y final de un cuadro eliminatorio ({{Bracket|Bracket/8...}}, claves R1M1, R2M1...).
+// Cuadros de 4 equipos: todo (semis + final). Más grandes: las dos últimas rondas. Los grupos clasificatorios (…Q…) no cuentan.
+function lateMatches(text) {
+  const out = new Set();
+  for (const B of blocks(text, 'Bracket|')) {
+    const tpl = (B.match(/^\{\{Bracket\|Bracket\/([^|}]+)/) || [])[1] || '';
+    if (!tpl || /\dQ/.test(tpl)) continue;
+    const teams = parseInt(tpl, 10) || 99;
+    const keys = [...B.matchAll(/\|R(\d+)M\d+\s*=\s*/g)];
+    const maxR = Math.max(0, ...keys.map(k => +k[1]));
+    for (const k of keys) {
+      if (teams > 4 && +k[1] < maxR - 1) continue;
+      const rest = B.slice(k.index + k[0].length);
+      if (!rest.startsWith('{{Match')) continue;
+      const m = blocks(rest, 'Match')[0]; if (m) out.add(m);
+    }
+  }
+  return out;
+}
+
 function parsePage(title, text) {
   const sets = [];
+  const late = lateMatches(text);
   const tour = title.replace(/^Brawl Stars (Championship|World Finals)\//, (m, a) => (a === 'World Finals' ? 'World Finals ' : 'BSC ')).replace(/\//g, ' · ');
   for (const match of blocks(text, 'Match\n').concat(blocks(text, 'Match|'), blocks(text, 'Match ')).filter((v, i, a) => a.indexOf(v) === i)) {
+    const isLate = late.has(match);
     const date = Date.parse(field(match, 'date').replace(/\{\{.*$/, '').replace(/ - .*$/, ''));
     if (!date) continue;
     const team = n => { const m = match.match(new RegExp('\\|opponent' + n + '\\s*=\\s*\\{\\{TeamOpponent\\|([^|}]+)')); return m ? m[1].trim() : 'Equipo ' + n; };
@@ -197,7 +219,7 @@ function parsePage(title, text) {
       const p1 = picks(1), p2 = picks(2);
       const s1 = +field(mp, 'score1') || 0, s2 = +field(mp, 'score2') || 0;
       if (p1.length !== 3 || p2.length !== 3 || s1 + s2 === 0) continue;
-      sets.push({ date, tour, map: field(mp, 'map'), mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2, fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0 });
+      sets.push({ date, tour, map: field(mp, 'map'), mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2, fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0, late: isLate });
     }
   }
   return sets;
@@ -206,7 +228,7 @@ function parsePage(title, text) {
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
   // datos guardados antes de apuntar quién tenía first pick: se vuelven a descargar
-  const hasFp = tourney.sets.length && 'fp' in tourney.sets[0];
+  const hasFp = tourney.sets.length && 'late' in tourney.sets[0];
   if (!force && hasFp && Date.now() - tourney.fetched < 12 * 36e5) return;
   status.tourneyRunning = true; status.tourneyError = null;
   try {
@@ -216,7 +238,7 @@ async function fetchTourney(force) {
       const r = await lq({ action: 'query', list: 'search', srsearch: `insource:"t1b1" intitle:${yr}`, srlimit: '200', srprop: '' });
       for (const s of r?.query?.search || []) {
         const t = s.title;
-        if ((t.startsWith('Brawl Stars Championship/') || t.startsWith('Brawl Stars World Finals/')) && !/Showmatch/i.test(t) && keepTour(t)) titles.add(t);
+        if ((t.startsWith('Brawl Stars Championship/') || t.startsWith('Brawl Stars World Finals/')) && !/Showmatch/i.test(t)) titles.add(t);
       }
       await sleep(2500);
     }
@@ -246,12 +268,14 @@ function idByNorm() {
   return m;
 }
 // Fuera: clasificatorios (LCQ, Road to Brawl Cup, qualifiers) y torneos de Matcherino
-const EXCLUDE = /qualif|road to|matcherino|open|cup qualifier/i;
+// Clasificatorios y Matcherino: solo semifinales y final (s.late)
+const EXCLUDE = /qualif|road to|matcherino|open/i;
 const keepTour = t => !EXCLUDE.test(t || '');
+const keepSet = s => keepTour(s.tour) || s.late;
 function tourneyStats() {
   const ids = idByNorm();
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
-  const recent = tourney.sets.filter(s => s.date >= cutoff && keepTour(s.tour)).sort((a, b) => b.date - a.date);
+  const recent = tourney.sets.filter(s => s.date >= cutoff && keepSet(s)).sort((a, b) => b.date - a.date);
   const maps = {}, modes = {};
   // Posición en el draft 1-2-2-1: el equipo con first pick elige 1, 4 y 5; el otro 2, 3 y 6.
   // Liquipedia escribe los picks en orden; solo se usan los mapas que indican quién tuvo first pick.

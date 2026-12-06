@@ -5,7 +5,7 @@
 // (mapa → modo → global) para que un brawler con 5 partidas no salga primero por suerte.
 import { role, CLS } from './roles.js';
 
-const K_MAP = 40, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_T = 12, CAP = 6;
+const K_MAP = 150, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_T = 12, CAP = 6;
 const clamp = v => Math.max(-CAP, Math.min(CAP, v));
 const P = x => (x * 100).toFixed(1) + '%';
 const N = n => n.toLocaleString('es-ES');
@@ -15,6 +15,11 @@ export function makeModel(st, names, nice) {
   const gwr = id => { const [w, n] = get(st.globalB, id); return (w + K_GLOBAL * 0.5) / (n + K_GLOBAL); };
   const mwr = id => { const [w, n] = get(st.modeB, id); return (w + K_MODE * gwr(id)) / (n + K_MODE); };
   const wr = id => { const [w, n] = get(st.b, id); return (w + K_MAP * mwr(id)) / (n + K_MAP); };
+  // Primero lo jugado, luego el winrate: se usa el WR "seguro" (WR suavizado menos su margen de error)
+  // y se suma la popularidad en el mapa. 1 partida al 100 % nunca supera a 7.000 al 55 %.
+  const maxN = Math.max(1, ...Object.values(st.b || {}).map(x => x[1]));
+  const wrC = id => { const p = wr(id), n = get(st.b, id)[1]; return p - Math.sqrt(p * (1 - p) / (n + K_MAP)); };
+  const pop = id => 4 * Math.sqrt(get(st.b, id)[1] / maxN) - 2;
   const key = (a, b) => (a < b ? a + '-' + b : b + '-' + a);
   const cache = new Map();
   // torneos: mapa si hay suficientes sets, si no el modo
@@ -22,10 +27,11 @@ export function makeModel(st, names, nice) {
   const tLevel = T === st.t ? 'mapa' : 'modo';
 
   const M = {
-    games: st.games, gamesPro: st.gamesPro, wr, T, tLevel,
+    games: st.games, gamesPro: st.gamesPro, wr, wrC, pop, T, tLevel,
+    wrRaw: id => { const [w, n] = get(st.b, id); return n ? w / n : null; },
     n: id => get(st.b, id)[1],
     pickRate: id => (st.games ? get(st.b, id)[1] / st.games : 0),
-    ranked: id => (wr(id) - 0.5) * 100,
+    ranked: id => (wrC(id) - 0.5) * 100 + pop(id),
     tour(id) {
       if (!T || !T.sets) return { pts: 0, pick: 0, ban: 0, n: 0, w: 0, sets: 0 };
       const p = T.pick[id] || [0, 0, 0, 0, 0, 0, 0], ban = T.ban[id] || 0;
@@ -70,7 +76,7 @@ export function makeModel(st, names, nice) {
   M.expo = (c, pool) => pool.filter(z => z !== c).map(z => ({ id: z, v: M.counter(z, c) })).sort((a, b) => b.v - a.v).slice(0, 3);
   // Winrate estimado si se coge de first pick (el rival puede responder) o de last pick (nadie le responde)
   M.firstLast = (c, pool) => {
-    const ex = M.expo(c, pool), base = wr(c) * 100;
+    const ex = M.expo(c, pool), base = wrC(c) * 100 + pop(c);
     const hit = ex.slice(0, 2).reduce((a, t) => a + Math.max(0, t.v), 0) / 3;
     return { first: base - hit + M.pos(c, 0), last: base + M.pos(c, 5), ex };
   };
@@ -97,10 +103,10 @@ export function makeModel(st, names, nice) {
     let deny = 0;
     if (oppLeft > 0) { let dv = ranked + tour; for (const x of X) dv += M.counter(c, x); deny = 0.25 * Math.max(0, dv); }
     // Con pocas partidas en el mapa la cifra es poco fiable: se resta hasta 3 puntos (0 a partir de 150 partidas)
-    const n = M.n(c), unc = 3 * (1 - Math.min(1, n / 150));
+    const n = M.n(c), unc = 2 * (1 - Math.min(1, n / 150));
     const pos = M.pos(c, at);
     // WR estimado en esta posición: su WR en el mapa + enfrentamientos y sinergias ya conocidos − lo que le pueden counterear
-    const est = Math.max(20, Math.min(80, wr(c) * 100 + (vs - risk / 0.55 * 0.67) / 3 + sy / 2 + pos));
+    const est = Math.max(20, Math.min(80, wrC(c) * 100 + pop(c) + (vs - risk / 0.55 * 0.67) / 3 + sy / 2 + pos));
     return { id: c, s: ranked + tour + vs + sy + comp - risk + deny - unc + pos, ranked, tour, vs, sy, comp, risk, deny, unc, pos, at, est, n, reasons, threats, X, Y, pool };
   };
 
@@ -110,7 +116,7 @@ export function makeModel(st, names, nice) {
     const rankPos = [...allIds].sort((a, b) => M.ranked(b) - M.ranked(a)).indexOf(id) + 1;
     const n = M.n(id), [wp, np] = get(st.bPro, id);
     L.push({ t: 'Ranked Masters/Pro', s: n
-      ? `${P(get(st.b, id)[0] / n)} de victorias en ${N(n)} partidas en ${mapName}` + (np >= 30 ? ` (solo Pro: ${P(wp / np)} en ${N(np)})` : '') + ` · nº ${rankPos} del mapa · aparece en ${P(M.pickRate(id))} de las partidas`
+      ? `${P(get(st.b, id)[0] / n)} de victorias en ${N(n)} partidas en ${mapName}` + (np >= 30 ? ` (solo Pro: ${P(wp / np)} en ${N(np)})` : '') + ` · aparece en ${P(M.pickRate(id))} de las partidas · nº ${rankPos} del mapa contando cuánto se juega (WR seguro ${P(wrC(id))})`
       : `sin partidas en este mapa todavía; se usa su media del modo (${P(wr(id))})`, v: e.ranked });
     const t = M.tour(id);
     if (T && T.sets) {
@@ -156,9 +162,9 @@ export function makeModel(st, names, nice) {
   //  - Nosotros tenemos first pick (el rival tiene last pick): se banea lo que más castiga a lo que vamos a coger
   //    (WR en el mapa + sus mejores enfrentamientos contra los brawlers más fuertes del mapa).
   M.banList = (pool, weFirst) => {
-    const likely = [...pool].sort((a, b) => wr(b) - wr(a)).slice(0, 12);
+    const likely = [...pool].sort((a, b) => M.ranked(b) - M.ranked(a)).slice(0, 12);
     return pool.map(id => {
-      const t = M.tour(id), base = wr(id) * 100;
+      const t = M.tour(id), base = wrC(id) * 100 + pop(id);
       let est, why;
       if (!weFirst) {
         const fl = M.firstLast(id, pool);
