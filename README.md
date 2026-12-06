@@ -4,7 +4,7 @@ Asistente de draft de Ranked de Brawl Stars: mapa → bans → picks en orden, c
 
 ## Datos
 - **Ranked Masters y Pro** (API oficial de Brawl Stars): solo partidas de esos rangos de los últimos 14 días.
-- **Torneos** ([Liquipedia](https://liquipedia.net/brawlstars/), CC BY-SA 3.0): World Finals, Monthly Finals, LCQ y Brawl Cup del último año, con picks, bans y resultado de cada mapa. Lo reciente pesa más.
+- **Torneos** ([Liquipedia](https://liquipedia.net/brawlstars/), CC BY-SA 3.0): World Finals, Monthly Finals, Brawl Cup e invitacionales del último año (sin clasificatorios ni torneos de Matcherino), con picks, bans y resultado de cada mapa. Lo reciente pesa más.
 
 La GitHub Action `Recoger datos` se ejecuta cada 30 minutos, recoge partidas y publica `snapshot.json` en la rama `data`. La app lo descarga cada 10 minutos.
 

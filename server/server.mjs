@@ -216,7 +216,7 @@ async function fetchTourney(force) {
       const r = await lq({ action: 'query', list: 'search', srsearch: `insource:"t1b1" intitle:${yr}`, srlimit: '200', srprop: '' });
       for (const s of r?.query?.search || []) {
         const t = s.title;
-        if ((t.startsWith('Brawl Stars Championship/') || t.startsWith('Brawl Stars World Finals/')) && !/Showmatch/i.test(t)) titles.add(t);
+        if ((t.startsWith('Brawl Stars Championship/') || t.startsWith('Brawl Stars World Finals/')) && !/Showmatch/i.test(t) && keepTour(t)) titles.add(t);
       }
       await sleep(2500);
     }
@@ -245,10 +245,13 @@ function idByNorm() {
   for (const [k, v] of Object.entries(ALIAS)) if (!m[k] && m[v]) m[k] = m[v];
   return m;
 }
+// Fuera: clasificatorios (LCQ, Road to Brawl Cup, qualifiers) y torneos de Matcherino
+const EXCLUDE = /qualif|road to|matcherino|open|cup qualifier/i;
+const keepTour = t => !EXCLUDE.test(t || '');
 function tourneyStats() {
   const ids = idByNorm();
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
-  const recent = tourney.sets.filter(s => s.date >= cutoff).sort((a, b) => b.date - a.date);
+  const recent = tourney.sets.filter(s => s.date >= cutoff && keepTour(s.tour)).sort((a, b) => b.date - a.date);
   const maps = {}, modes = {};
   // Posición en el draft 1-2-2-1: el equipo con first pick elige 1, 4 y 5; el otro 2, 3 y 6.
   // Liquipedia escribe los picks en orden; solo se usan los mapas que indican quién tuvo first pick.

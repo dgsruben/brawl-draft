@@ -336,7 +336,7 @@ function DataLine({ status, st }) {
     <div className="sub">
       <span className={warn ? 'warnTxt' : 'okTxt'}>{fmt(status.games)} partidas Ranked Masters/Pro</span> ({fmt(status.gamesPro || 0)} Pro) · últimos {status.days} días · actualizado {ago(status.lastRun)}{status.remote ? ' (se recogen 24/7 en GitHub)' : ''}
       {status.running && ` · recogiendo ${status.progress}%`}
-      <br /><span className={t.sets ? 'okTxt' : 'warnTxt'}>{fmt(t.sets || 0)} mapas de torneo</span> del último año, lo reciente pesa más (World Finals, Monthly Finals, LCQ, Brawl Cup; {fmt(t.total || 0)} en el histórico) · {status.tourneyRunning ? 'descargando…' : 'actualizado ' + ago(t.fetched)}
+      <br /><span className={t.sets ? 'okTxt' : 'warnTxt'}>{fmt(t.sets || 0)} mapas de torneo</span> del último año, lo reciente pesa más (World Finals, Monthly Finals, Brawl Cup e invitacionales, sin clasificatorios ni Matcherino; {fmt(t.total || 0)} en el histórico) · {status.tourneyRunning ? 'descargando…' : 'actualizado ' + ago(t.fetched)}
       {status.lastError && <><br /><span className="warnTxt">Ranked: {status.lastError}</span></>}
       {status.tourneyError && <><br /><span className="warnTxt">Torneos: {status.tourneyError}</span></>}
       {status.tiers && !status.tiers.ok && status.games > 0 && <><br /><span className="warnTxt">Rango aún sin verificar: hasta detectar partidas Pro se usan todas las partidas Ranked recogidas.</span></>}
