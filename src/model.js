@@ -51,6 +51,30 @@ export function makeModel(st, names, nice) {
     },
   };
 
+  // Posición en el draft 1-2-2-1: 0 = 1.ª selección, 1 = de la 2.ª a la 5.ª, 2 = última (6.ª).
+  const G = i => (i === 0 ? 0 : i === 5 ? 2 : 1);
+  M.posName = i => (i === 0 ? 'first pick' : i === 5 ? 'last pick' : `selección ${i + 1}.ª (doble)`);
+  // Datos reales de torneo según la posición en la que lo eligieron.
+  M.slot = id => {
+    const e = (st.slot || {})[id]; if (!e) return null;
+    const all = e.reduce((a, x) => [a[0] + x[0], a[1] + x[1], a[2] + x[2]], [0, 0, 0]);
+    return { g: e.map(x => ({ w: x[0], n: x[1], times: x[2], wr: x[1] ? x[0] / x[1] : null })), all, wrAll: all[1] ? all[0] / all[1] : 0.5 };
+  };
+  // Diferencia de winrate en torneos en esa posición respecto a su media, muy suavizada (máx. ±2)
+  M.pos = (id, i) => {
+    const d = M.slot(id); if (!d) return 0;
+    const x = d.g[G(i)], K = 30;
+    return Math.max(-2, Math.min(2, ((x.w + K * d.wrAll) / (x.n + K) - d.wrAll) * 50));
+  };
+  // Lo que le pueden hacer: sus 3 peores enfrentamientos entre los brawlers que quedan
+  M.expo = (c, pool) => pool.filter(z => z !== c).map(z => ({ id: z, v: M.counter(z, c) })).sort((a, b) => b.v - a.v).slice(0, 3);
+  // Winrate estimado si se coge de first pick (el rival puede responder) o de last pick (nadie le responde)
+  M.firstLast = (c, pool) => {
+    const ex = M.expo(c, pool), base = wr(c) * 100;
+    const hit = ex.slice(0, 2).reduce((a, t) => a + Math.max(0, t.v), 0) / 3;
+    return { first: base - hit + M.pos(c, 0), last: base + M.pos(c, 5), ex };
+  };
+
   const lanePen = list => {
     const ls = list.map(id => role(names[id]).lane);
     const m = ls.filter(l => l === 'm').length, s = ls.filter(l => l === 's').length;
@@ -58,7 +82,7 @@ export function makeModel(st, names, nice) {
   };
 
   // Valor de elegir c para el equipo X contra Y; oppLeft = picks rivales que quedan después.
-  M.evalPick = (c, X, Y, oppLeft, pool) => {
+  M.evalPick = (c, X, Y, oppLeft, pool, at = 2) => {
     const reasons = [];
     const ranked = M.ranked(c), tour = M.tour(c).pts;
     let vs = 0; for (const y of Y) { const v = M.counter(c, y); vs += v; if (Math.abs(v) >= 1) reasons.push({ k: v > 0 ? 'gana' : 'pierde', v, id: y }); }
@@ -74,7 +98,10 @@ export function makeModel(st, names, nice) {
     if (oppLeft > 0) { let dv = ranked + tour; for (const x of X) dv += M.counter(c, x); deny = 0.25 * Math.max(0, dv); }
     // Con pocas partidas en el mapa la cifra es poco fiable: se resta hasta 3 puntos (0 a partir de 150 partidas)
     const n = M.n(c), unc = 3 * (1 - Math.min(1, n / 150));
-    return { id: c, s: ranked + tour + vs + sy + comp - risk + deny - unc, ranked, tour, vs, sy, comp, risk, deny, unc, n, reasons, threats, X, Y };
+    const pos = M.pos(c, at);
+    // WR estimado en esta posición: su WR en el mapa + enfrentamientos y sinergias ya conocidos − lo que le pueden counterear
+    const est = Math.max(20, Math.min(80, wr(c) * 100 + (vs - risk / 0.55 * 0.67) / 3 + sy / 2 + pos));
+    return { id: c, s: ranked + tour + vs + sy + comp - risk + deny - unc + pos, ranked, tour, vs, sy, comp, risk, deny, unc, pos, at, est, n, reasons, threats, X, Y, pool };
   };
 
   // Justificación en frases, con los números que la respaldan.
@@ -104,6 +131,17 @@ export function makeModel(st, names, nice) {
     for (const th of e.threats) {
       const r = M.vsRaw(th.id, id);
       L.push({ t: 'Riesgo', s: `aún pueden cogerle ${nice(th.id)}` + (r && r.n >= 20 ? `, que le gana ${P(r.wr)} en ${N(r.n)} partidas` : '') + ' (por eso resta puntos)', v: -th.v * 0.55 });
+    }
+    // Posición en el draft
+    {
+      const fl = M.firstLast(id, e.pool || allIds), worst = fl.ex[0];
+      const vsW = worst && M.vsRaw(worst.id, id);
+      L.push({ t: 'Posición', s: `ahora es ${M.posName(e.at)}. Estimado: de first pick ≈ ${fl.first.toFixed(1)}% · de last pick ≈ ${fl.last.toFixed(1)}%` + (worst && worst.v >= 1 ? ` · su peor counter disponible es ${nice(worst.id)}` + (vsW && vsW.n >= 20 ? ` (le gana ${P(vsW.wr)} en ${N(vsW.n)} partidas)` : '') : ' · casi nadie le countera: buen blind pick') });
+      const d = M.slot(id);
+      if (d && d.all[1] >= 6) {
+        const nm = ['1.ª selección', '2.ª-5.ª', 'última'];
+        L.push({ t: 'Posición en torneos', s: d.g.map((x, k) => x.n ? `${nm[k]}: ${P(x.wr)} en ${N(x.n)} partidas (${x.times} veces)` : `${nm[k]}: nunca`).join(' · ') + (st.slotMaps ? ` · de ${N(st.slotMaps)} mapas con first pick conocido` : ''), v: Math.abs(e.pos) >= 0.05 ? e.pos : undefined });
+      }
     }
     if (e.unc > 0.5) L.push({ t: 'Pocos datos', s: `solo ${N(e.n)} partidas Masters/Pro en este mapa: la cifra aún puede cambiar (−${e.unc.toFixed(1)}). Con la recogida 24/7 se corrige sola.`, v: -e.unc });
     if (e.deny > 0.5) L.push({ t: 'Negar', s: `también sería muy bueno para el rival: cogerlo se lo quita (+${e.deny.toFixed(1)})`, v: e.deny });

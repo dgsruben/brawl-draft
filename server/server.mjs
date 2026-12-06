@@ -197,7 +197,7 @@ function parsePage(title, text) {
       const p1 = picks(1), p2 = picks(2);
       const s1 = +field(mp, 'score1') || 0, s2 = +field(mp, 'score2') || 0;
       if (p1.length !== 3 || p2.length !== 3 || s1 + s2 === 0) continue;
-      sets.push({ date, tour, map: field(mp, 'map'), mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2 });
+      sets.push({ date, tour, map: field(mp, 'map'), mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2, fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0 });
     }
   }
   return sets;
@@ -205,7 +205,9 @@ function parsePage(title, text) {
 
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
-  if (!force && Date.now() - tourney.fetched < 12 * 36e5 && tourney.sets.length) return;
+  // datos guardados antes de apuntar quién tenía first pick: se vuelven a descargar
+  const hasFp = tourney.sets.length && 'fp' in tourney.sets[0];
+  if (!force && hasFp && Date.now() - tourney.fetched < 12 * 36e5) return;
   status.tourneyRunning = true; status.tourneyError = null;
   try {
     const y = new Date().getFullYear();
@@ -248,6 +250,18 @@ function tourneyStats() {
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const recent = tourney.sets.filter(s => s.date >= cutoff).sort((a, b) => b.date - a.date);
   const maps = {}, modes = {};
+  // Posición en el draft 1-2-2-1: el equipo con first pick elige 1, 4 y 5; el otro 2, 3 y 6.
+  // Liquipedia escribe los picks en orden; solo se usan los mapas que indican quién tuvo first pick.
+  // slot[id] = [[victorias, partidas, veces], ...] para 1.ª selección, 2.ª-5.ª y última (6.ª).
+  const slot = {}; let slotMaps = 0;
+  const SLOT = { 1: [0, 1, 1], 2: [1, 1, 2] };
+  for (const s of recent) {
+    if (!s.fp) continue; slotMaps++;
+    for (const [team, P, w, l] of [[1, s.p1, s.s1, s.s2], [2, s.p2, s.s2, s.s1]]) {
+      const g = SLOT[team === s.fp ? 1 : 2];
+      P.forEach((n, i) => { const id = ids[n]; if (!id) return; const e = slot[id] || (slot[id] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]); const x = e[g[i]]; x[0] += w; x[1] += w + l; x[2]++; });
+    }
+  }
   const bucket = (o, k) => o[k] || (o[k] = { sets: 0, wsets: 0, games: 0, pick: {}, ban: {}, wban: {}, ex: {} });
   for (const s of recent) {
     const wt = 0.5 ** ((Date.now() - s.date) / 864e5 / cfg.halfLife);
@@ -266,7 +280,7 @@ function tourneyStats() {
       }
     }
   }
-  return { maps, modes, sets: recent.length, pages: tourney.pages || 0, fetched: tourney.fetched, days: cfg.tourneyDays, halfLife: cfg.halfLife };
+  return { maps, modes, slot, slotMaps, sets: recent.length, pages: tourney.pages || 0, fetched: tourney.fetched, days: cfg.tourneyDays, halfLife: cfg.halfLife };
 }
 
 // Una sola fuente: partidas de Ranked en Masters o Pro (+ torneos aparte). Pro se guarda también por separado.
@@ -369,7 +383,7 @@ const server = http.createServer(async (req, res) => {
     const m = s.maps[name] || { name, mode: (tourney.sets.find(x => x.map === name) || {}).mode || '', n: 0, nPro: 0, b: {}, bPro: {} };
     return send(res, 200, {
       map: name, mode: m.mode, games: m.n, gamesPro: m.nPro, b: m.b, bPro: m.bPro, modeB: s.modes[m.mode] || {}, globalB: s.global, vs: s.vs, syn: s.syn,
-      rank: s.rank, total: s.games, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null,
+      rank: s.rank, total: s.games, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null, slot: s.tourney.slot || {}, slotMaps: s.tourney.slotMaps || 0,
       tinfo: { halfLife: s.tourney.halfLife, sets: s.tourney.sets, pages: s.tourney.pages, days: s.tourney.days, fetched: s.tourney.fetched },
     });
   }

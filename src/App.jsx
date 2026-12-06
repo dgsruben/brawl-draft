@@ -169,14 +169,36 @@ export default function App() {
   if (!M) { recTitle = 'Sin datos'; recSub = 'Aún no hay partidas de este mapa.'; }
   else if (cur === 'A') {
     const left = order.slice(idx + 1).filter(t => t === 'B').length;
-    recTitle = 'Qué coger ahora';
-    recSub = left ? `Después eligen ${left} rival${left > 1 ? 'es' : ''}: se resta lo fácil de counterear cada opción.` : 'Último pick: sin riesgo de counter, el mejor contra lo que ya tienen.';
-    recs = pool.map(c => M.evalPick(c, A, B, left, pool)).sort((a, b) => b.s - a.s).slice(0, 7).map((e, i) => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Elegir" why={M.explain(e, S.map, allIds)} open={i === 0} />);
+    const double = order[idx + 1] === 'A';
+    recTitle = 'Qué coger ahora · ' + M.posName(idx);
+    recSub = idx === 0 ? 'First pick: el rival responde con 2 picks seguidos. Mejor un brawler fuerte en el mapa y difícil de counterear.'
+      : left ? `Después eligen ${left} rival${left > 1 ? 'es' : ''}: se resta lo fácil de counterear cada opción.` : 'Last pick: ya no os pueden counterear. El mejor contra lo que tienen.';
+    const singles = pool.map(c => M.evalPick(c, A, B, left, pool, idx)).sort((a, b) => b.s - a.s);
+    // Doble selección: se busca la mejor pareja (la segunda se evalúa ya con la primera en el equipo)
+    let pairs = null;
+    if (double) {
+      const top = singles.slice(0, 10), out = [];
+      for (const e1 of top) for (const c2 of top) {
+        if (c2.id === e1.id) continue;
+        const e2 = M.evalPick(c2.id, [...A, e1.id], B, left, pool.filter(z => z !== e1.id), idx + 1);
+        if (out.some(p => p.ids[0] === c2.id && p.ids[1] === e1.id)) continue;
+        out.push({ ids: [e1.id, c2.id], s: e1.s + e2.s, syn: M.synergy(e1.id, c2.id) });
+      }
+      pairs = out.sort((a, b) => b.s - a.s).slice(0, 3);
+    }
+    const pickPair = ids => set(s => ({ picks: [...s.picks, { t: 'A', id: ids[0] }, { t: 'A', id: ids[1] }] }));
+    recs = <>
+      {pairs && <div className="pairs"><h3>Doble selección: mejores parejas</h3>{pairs.map((p, i) => <div key={i} className="pair">
+        <Portrait id={p.ids[0]} name={names[p.ids[0]]} size={40} /><Portrait id={p.ids[1]} name={names[p.ids[1]]} size={40} />
+        <div className="nm">{nice(p.ids[0])} + {nice(p.ids[1])} <small>{p.syn >= 0.5 ? 'combinan ' + sgn(p.syn) : p.syn <= -0.5 ? 'combinan mal ' + sgn(p.syn) : ''}</small></div>
+        <div className="sc">{sgn(p.s)}</div><button onClick={() => pickPair(p.ids)}>Elegir los dos</button></div>)}</div>}
+      {singles.slice(0, 7).map((e, i) => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Elegir" why={M.explain(e, S.map, allIds)} open={i === 0} />)}
+    </>;
   } else if (cur === 'B') {
     const left = order.slice(idx + 1).filter(t => t === 'A').length;
-    recTitle = 'Lo que puede coger el rival';
+    recTitle = 'Lo que puede coger el rival · ' + M.posName(idx);
     recSub = 'Sus mejores opciones y vuestra respuesta a cada una. Registra lo que cojan de verdad.';
-    recs = pool.map(c => M.evalPick(c, B, A, left, pool)).sort((a, b) => b.s - a.s).slice(0, 6).map(e => {
+    recs = pool.map(c => M.evalPick(c, B, A, left, pool, idx)).sort((a, b) => b.s - a.s).slice(0, 6).map(e => {
       const resp = pool.filter(z => z !== e.id).map(z => ({ z, v: M.base(z) + M.counter(z, e.id) })).sort((a, b) => b.v - a.v)[0];
       return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Lo coge" extra={resp && <>vuestra respuesta: <b>{nice(resp.z)}</b></>} why={M.explain(e, S.map, allIds)} />;
     });
@@ -236,7 +258,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
     <div className="rec">
       <Portrait id={e.id} name={names[e.id]} size={52} />
       <div>
-        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small>{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>}</div>
+        <div className="nm">{nice(e.id)} <small className={'wr ' + wrCls(M.wr(e.id))}>WR {(M.wr(e.id) * 100).toFixed(1)}%</small> <small>{M.n(e.id).toLocaleString('es-ES')} partidas Masters/Pro</small>{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>} <small className={'wr ' + wrCls(e.est / 100)} title="WR estimado si se coge en esta posición del draft">≈{e.est.toFixed(1)}% aquí</small></div>
         <div className="bar"><span style={{ width: w + '%' }} /></div>
         <div className="why">
           ranked {e.ranked >= 0 ? <b>{sgn(e.ranked)}</b> : <em>{sgn(e.ranked)}</em>} · torneos {e.tour >= 0 ? <b>{sgn(e.tour)}</b> : <em>{sgn(e.tour)}</em>}
@@ -246,7 +268,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
         </div>
         {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
           <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}{e.unc > 0.05 ? ' − pocos datos ' + e.unc.toFixed(1) : ''}</div>
+          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)}{Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}{e.unc > 0.05 ? ' − pocos datos ' + e.unc.toFixed(1) : ''}</div>
         </details>}
       </div>
       <div className="act"><div className="sc">{sgn(e.s)}</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
