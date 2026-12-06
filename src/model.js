@@ -14,7 +14,8 @@ export function makeModel(st, names, nice) {
   const get = (o, id) => (o && o[id]) || [0, 0];
   const gwr = id => { const [w, n] = get(st.globalB, id); return (w + K_GLOBAL * 0.5) / (n + K_GLOBAL); };
   const mwr = id => { const [w, n] = get(st.modeB, id); return (w + K_MODE * gwr(id)) / (n + K_MODE); };
-  const wr = id => { const [w, n] = get(st.b, id); return (w + K_MAP * mwr(id)) / (n + K_MAP); };
+  // Sin datos en el mapa se parte de un 50 % neutro (no de su media del modo): las partidas tienen que ganárselo.
+  const wr = id => { const [w, n] = get(st.b, id); return (w + K_MAP * 0.5) / (n + K_MAP); };
   // Primero lo jugado, luego el winrate: se usa el WR "seguro" (WR suavizado menos su margen de error)
   // y se suma la popularidad en el mapa. 1 partida al 100 % nunca supera a 7.000 al 55 %.
   const maxN = Math.max(1, ...Object.values(st.b || {}).map(x => x[1]));
@@ -117,7 +118,7 @@ export function makeModel(st, names, nice) {
     const n = M.n(id), [wp, np] = get(st.bPro, id);
     L.push({ t: 'Ranked Masters/Pro', s: n
       ? `${P(get(st.b, id)[0] / n)} de victorias en ${N(n)} partidas en ${mapName}` + (np >= 30 ? ` (solo Pro: ${P(wp / np)} en ${N(np)})` : '') + ` · aparece en ${P(M.pickRate(id))} de las partidas · nº ${rankPos} del mapa contando cuánto se juega (WR seguro ${P(wrC(id))})`
-      : `sin partidas en este mapa todavía; se usa su media del modo (${P(wr(id))})`, v: e.ranked });
+      : `sin partidas en este mapa todavía; cuenta como 50 %`, v: e.ranked });
     const t = M.tour(id);
     if (T && T.sets) {
       L.push({ t: 'Torneos', s: t.sets || t.ban
