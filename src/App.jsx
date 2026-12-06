@@ -143,11 +143,7 @@ export default function App() {
             <h2>Más fuertes en este mapa</h2>
             <p className="sub">Según Ranked Masters/Pro de los últimos {status?.days ?? 14} días y lo que más se banea y elige en torneos. Marca los bans de los dos equipos (hasta 6).</p>
             {sug.map(e => (
-              <div className="rec" key={e.id}>
-                <Portrait id={e.id} name={names[e.id]} />
-                <div><div className="nm">{nice(e.id)}</div><div className="why">Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</div></div>
-                <button onClick={() => choose(e.id)}>Banear</button>
-              </div>
+              <BanSug key={e.id} name={nice(e.id)} wr={M.wr(e.id)} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>Ranked Masters/Pro: WR {pct(M.wr(e.id))} · aparece en {pct(M.pickRate(e.id))} de partidas ({fmt(M.n(e.id))}){M.T && M.T.sets ? <> · Torneos ({M.tLevel}): elegido {pct(M.tour(e.id).pick)}, baneado {pct(M.tour(e.id).ban)} de {fmt(M.T.sets)} mapas</> : null}</>} />
             ))}
             <div className="banrow">{S.bans.map(id => <button key={id} className="ban" onClick={() => choose(id)} title="Quitar ban"><Portrait id={id} name={names[id]} size={40} dim /><span>{nice(id)}</span></button>)}</div>
             <div className="row end">
@@ -249,6 +245,24 @@ export default function App() {
         <div className="row">{[0, 1, 2].map(i => <label key={i}>Pick {i + 1}<input value={S.names[i]} onChange={e => set(s => { const n = [...s.names]; n[i] = e.target.value.slice(0, 20); return { names: n }; })} /></label>)}</div>
       </details>
     </Shell>
+  );
+}
+
+// Sugerencia de ban: por defecto solo nombre y WR; el ojo muestra los datos.
+function BanSug({ name, wr, portrait, onBan, info }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rec">
+      {portrait}
+      <div><div className="nm">{name} <small className={'wr ' + wrCls(wr)}>WR {(wr * 100).toFixed(1)}%</small></div>
+        {open && <div className="why">{info}</div>}</div>
+      <div className="row">
+        <button className={'eye' + (open ? ' on' : '')} onClick={() => setOpen(o => !o)} title={open ? 'Ocultar datos' : 'Ver datos'} aria-label={open ? 'Ocultar datos' : 'Ver datos'} aria-pressed={open}>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" />{open && <path d="M3 3l18 18" />}</svg>
+        </button>
+        <button onClick={onBan}>Banear</button>
+      </div>
+    </div>
   );
 }
 

@@ -95,3 +95,5 @@ label{display:grid;gap:4px;font-size:13px;color:var(--mut);font-weight:800}
 .pair{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 0}
 .pair + .pair{border-top:2px solid rgba(0,0,0,.35)}
 .pair .sc{font-size:20px}
+.eye{padding:6px 9px;line-height:0}
+.eye.on{background:var(--yel);color:#000}
