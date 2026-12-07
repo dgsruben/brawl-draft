@@ -27,7 +27,7 @@
   "author": "dgsruben",
   "build": {
     "appId": "com.dgsruben.brawldraft",
-    "productName": "Brawl Draft",
+    "productName": "OutDrafted",
     "files": [
       "electron/**",
       "build/server.cjs",
@@ -44,7 +44,7 @@
       "icon": "build-res/icon.png"
     },
     "portable": {
-      "artifactName": "BrawlDraft.exe"
+      "artifactName": "OutDrafted.exe"
     }
   }
 }

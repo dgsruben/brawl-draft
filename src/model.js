@@ -4,12 +4,13 @@
 // Puntos = puntos de winrate (+3 ≈ 53 %). Con pocos datos, cada media se acerca a la del nivel de arriba
 // (mapa → modo → global) para que un brawler con 5 partidas no salga primero por suerte.
 import { role, CLS } from './roles.js';
+import { tr, loc } from './i18n.js';
 import { fmLogit } from '../server/fm.mjs';
 
 const K_MAP = 150, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_MAPPAIR = 40, K_ARCH = 300, K_T = 12, CAP = 6;
 const clamp = v => Math.max(-CAP, Math.min(CAP, v));
 const P = x => (x * 100).toFixed(1) + '%';
-const N = n => n.toLocaleString('es-ES');
+const N = n => Math.round(n).toLocaleString(loc());
 
 export function makeModel(st, names, nice) {
   const get = (o, id) => (o && o[id]) || [0, 0];
@@ -104,7 +105,7 @@ export function makeModel(st, names, nice) {
 
   // Posición en el draft 1-2-2-1: 0 = 1.ª selección, 1 = de la 2.ª a la 5.ª, 2 = última (6.ª).
   const G = i => (i === 0 ? 0 : i === 5 ? 2 : 1);
-  M.posName = i => (i === 0 ? 'first pick' : i === 5 ? 'last pick' : `selección ${i + 1}.ª (doble)`);
+  M.posName = i => (i === 0 ? 'first pick' : i === 5 ? 'last pick' : tr(`selección ${i + 1}.ª (doble)`, `pick ${i + 1} (double)`));
   // Datos reales de torneo según la posición en la que lo eligieron.
   M.slot = id => {
     const e = (st.slot || {})[id]; if (!e) return null;
@@ -145,6 +146,8 @@ export function makeModel(st, names, nice) {
   // Las líneas por clase no mejoraban nada (peso 0): se usan solo para repartir líneas, no para puntuar.
   const FMM = st.fm && st.fm.ids ? st.fm : null;
   const W = FMM ? { ind: 0.38, vs: 0.14, syn: 0.03, arch: 0.25, fm: 0.40 } : { ind: 0.85, vs: 0.42, syn: 0.23, arch: 0.37, fm: 0 };
+  // El modelo trae su escala calibrada en el examen (cal); los pesos se aprendieron con un modelo de escala ~0,75.
+  if (FMM && FMM.cal) W.fm = 0.4 * Math.min(1.5, FMM.cal / 0.75);
   M.W = W; M.hasFM = !!FMM;
   const fmIx = FMM ? new Map(FMM.ids.map((x, i) => [x, i])) : null;
   // Enfrentamiento a contra b según el modelo entrenado (puntos de WR de equipo); funciona aunque haya pocas partidas de esa pareja
@@ -198,18 +201,92 @@ export function makeModel(st, names, nice) {
     return { A, B, steps };
   };
   M.rollout = rollout;
+
+  // ---------- Monte Carlo del resto del draft (respuesta del rival como distribución, no un solo pick) ----------
+  // En cada turno del rival se sortea su elección entre los candidatos con probabilidad ∝ prior × verosimilitud:
+  //   prior        = cuánto se elige ese brawler en este mapa (pick rate: lo que la gente realmente coge)
+  //   verosimilitud = exp(lo que sube SU compo contra la nuestra / TAU): cuanto mejor le viene, más probable
+  // Es un posterior bayesiano sobre sus picks. Nuestros turnos siguientes se juegan con la mejor respuesta.
+  // Se repite S veces y se promedia la compo final: así un pick se juzga por lo que deja al rival, no solo por lo que hace.
+  const TAU = 1.2, BETA = 0.6;
+  const rng = seed => { let s = seed >>> 0 || 1; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; };
+  const pickPrior = z => Math.log(Math.max(0.002, M.pickRate(z)));
+  const candsFor = (pool, picked, E) => {
+    const free = pool.filter(z => !picked.has(z));
+    const c = new Set([...free].sort((a, b) => I(b) - I(a)).slice(0, SHORT));
+    for (const z of [...free].sort((a, b) => E.reduce((s, y) => s + M.duel(b, y), 0) - E.reduce((s, y) => s + M.duel(a, y), 0)).slice(0, 8)) c.add(z);
+    return [...c];
+  };
+  const mc = (order, from, A0, B0, pool, S, seed) => {
+    const R = rng(seed);
+    const out = { v: 0, vals: [], their: new Map(), lastHit: 0, lastIds: new Map(), lastN: 0 };
+    // turno en el que el rival hace su último pick (si queda alguno)
+    let lastB = -1; for (let i = from; i < order.length; i++) if (order[i] === 'B') lastB = i;
+    for (let s = 0; s < S; s++) {
+      const A = [...A0], B = [...B0], picked = new Set([...A, ...B]);
+      for (let i = from; i < order.length; i++) {
+        const mine = order[i] === 'A', F = mine ? A : B, E = mine ? B : A;
+        if (F.length >= 3) continue;
+        const cs = candsFor(pool, picked, E);
+        if (!cs.length) break;
+        let z;
+        if (mine) { let bv = -1e9; for (const c of cs) { const v = M.teamV([...F, c], E); if (v > bv) { bv = v; z = c; } } }
+        else {
+          const u = cs.map(c => M.teamV([...F, c], E) / TAU + BETA * pickPrior(c)), mx = Math.max(...u);
+          const p = u.map(x => Math.exp(x - mx)), tot = p.reduce((a, b) => a + b, 0);
+          let r = R() * tot, k = 0; while (k < p.length - 1 && (r -= p[k]) > 0) k++;
+          z = cs[k];
+          out.their.set(z, (out.their.get(z) || 0) + 1);
+          if (i === lastB) { // valor de su last pick contra nuestra compo (lo que nos castiga)
+            const hit = A.reduce((a, x) => a + M.duel(z, x), 0);
+            out.lastHit += hit; out.lastN++; out.lastIds.set(z, (out.lastIds.get(z) || 0) + 1);
+          }
+        }
+        F.push(z); picked.add(z);
+      }
+      const v = M.teamV(A, B); out.v += v; out.vals.push(v);
+      if (s === 0) { out.A = A; out.B = B; }
+    }
+    out.v /= S;
+    const sd = Math.sqrt(out.vals.reduce((a, x) => a + (x - out.v) ** 2, 0) / S);
+    return { v: out.v, sd, A: out.A, B: out.B,
+      their: [...out.their.entries()].map(([id, c]) => ({ id, p: c / S })).sort((a, b) => b.p - a.p),
+      last: out.lastN ? { hit: out.lastHit / out.lastN, ids: [...out.lastIds.entries()].map(([id, c]) => ({ id, p: c / out.lastN })).sort((a, b) => b.p - a.p) } : null };
+  };
+  M.mc = mc;
+
+  // Barómetros de un pick (o pareja) para nuestra compo X contra Y:
+  //   cover  → a cada brawler que YA tiene el rival, cuánto lo castiga nuestra compo (suma de duelos)
+  //   last   → lo que su último pick puede hacernos (media en el Monte Carlo) y quién suele ser
+  //   open   → el mejor castigo que queda libre contra nuestra compo ahora mismo (el "last pick regalado")
+  M.barometers = (mine, X, Y, pool, sim) => {
+    const F = [...X, ...mine], picked = new Set([...F, ...Y]);
+    const cover = Y.map(y => ({ id: y, v: F.reduce((a, x) => a + M.duel(x, y), 0) }));
+    const free = pool.filter(z => !picked.has(z));
+    let open = null;
+    for (const z of free) { const v = F.reduce((a, x) => a + M.duel(z, x), 0); if (!open || v > open.v) open = { id: z, v }; }
+    return { cover, open, last: sim?.last || null };
+  };
   // Preselección rápida (compo actual + el candidato) y simulación completa de los 24 mejores
-  M.best = (X, Y, order, at, pool, k = 24) => pool.map(c => ({ c, q: M.teamV([...X, c], Y) })).sort((a, b) => b.q - a.q).slice(0, k)
-    .map(o => M.evalPick(o.c, X, Y, order, at, pool)).sort((a, b) => b.s - a.s);
+  // y Monte Carlo (S simulaciones) a los 8 mejores de la simulación rápida
+  M.best = (X, Y, order, at, pool, k = 24, S = 24) => {
+    const quick = pool.map(c => ({ c, q: M.teamV([...X, c], Y) })).sort((a, b) => b.q - a.q).slice(0, k)
+      .map(o => M.evalPick(o.c, X, Y, order, at, pool)).sort((a, b) => b.s - a.s);
+    const deep = quick.slice(0, 8).map(e => M.evalPick(e.id, X, Y, order, at, pool, [], S)).sort((a, b) => b.s - a.s);
+    return [...deep, ...quick.slice(8)];
+  };
 
   // Valor de elegir c (o la pareja cs) para el equipo X contra Y en la posición at del draft.
   // order: orden del draft desde el punto de vista de X ('A' = X).
-  M.evalPick = (c, X, Y, order, at, pool, also = []) => {
+  M.evalPick = (c, X, Y, order, at, pool, also = [], S = 0) => {
     const mine = [c, ...also];
     const sim = rollout(order, at + mine.length, [...X, ...mine], Y, pool);
+    // con S > 0, el valor es la media de S drafts simulados (Monte Carlo); la compo que se enseña es la más probable
+    const car = S ? mc(order, at + mine.length, [...X, ...mine], Y, pool, S, c * 7919 + (also[0] || 0)) : null;
     const F = sim.A, E = sim.B, p = M.parts(F, E);
     const pos = M.pos(c, at);
-    const v = p.ind + p.vs + p.syn + p.arch + p.fm + pos;
+    const v = (car ? car.v : p.ind + p.vs + p.syn + p.arch + p.fm) + pos;
+    const bar = M.barometers(mine, X, Y, pool, car);
     // Confianza: para ORDENAR, un brawler poco jugado en este mapa resta hasta 3 puntos (0 desde ~400 partidas).
     // El % que se enseña no lleva este descuento.
     const conf = mine.reduce((a, x) => a + 3 * (1 - Math.min(1, Math.sqrt(M.n(x) / 400))), 0);
@@ -223,7 +300,7 @@ export function makeModel(st, names, nice) {
     const threats = theirs.filter(t => t.hits.length).sort((a, b) => b.hits.reduce((s, h) => s + h.v, 0) - a.hits.reduce((s, h) => s + h.v, 0));
     const n = M.n(c);
     return {
-      id: c, also, s, v, conf, est: Math.max(20, Math.min(80, 50 + v)), ...p, pos, at, n,
+      id: c, also, s, v, conf, est: Math.max(20, Math.min(80, 50 + v)), ...p, pos, at, n, mc: car ? { S, sd: car.sd, their: car.their.slice(0, 4), last: car.last } : null, bar,
       ranked: M.ranked(c), tour: M.tour(c).pts, unc: n < 150 ? 1 : 0,
       F, E, ours: sim.steps.filter(t => t.side === 'A').map(t => t.id), theirs, threats, reasons, X, Y, pool,
     };
@@ -240,66 +317,88 @@ export function makeModel(st, names, nice) {
       if (!best || sc > best.sc) best = { sc, ids, c, same };
     }
     if (!best) return null;
-    return `${best.same === 3 ? 'esta misma compo' : best.ids.map(nice).join(' + ')} se ha jugado ${best.c[2]} ${best.c[2] === 1 ? 'vez' : 'veces'} en torneos (${tLevel === 'mapa' ? 'este mapa' : 'este modo'}): ${best.c[3]} sets ganados, ${best.c[0]}-${best.c[1]} en partidas`;
+    const where = tLevel === 'mapa' ? tr('este mapa', 'this map') : tr('este modo', 'this mode');
+    return tr(`${best.same === 3 ? 'esta misma compo' : best.ids.map(nice).join(' + ')} se ha jugado ${best.c[2]} ${best.c[2] === 1 ? 'vez' : 'veces'} en torneos (${where}): ${best.c[3]} sets ganados, ${best.c[0]}-${best.c[1]} en partidas`,
+      `${best.same === 3 ? 'this exact comp' : best.ids.map(nice).join(' + ')} was played ${best.c[2]} ${best.c[2] === 1 ? 'time' : 'times'} in tournaments (${where}): ${best.c[3]} sets won, ${best.c[0]}-${best.c[1]} in games`);
   };
   M.proComp = proComp;
+
+  // Nombre de la fuente de datos según el modo (competitivo o ranked)
+  const SRC = () => (st.src === 'ranked' ? tr('Competitivo + Ranked Masters III+', 'Competitive + Ranked Masters III+') : tr('Competitivo (torneos + scrims, Ranked de respaldo)', 'Competitive (tournaments + scrims, Ranked as backup)'));
+  M.srcName = SRC;
+  const clsName = k => k.split('-').map(c => (CLS[c] ? CLS[c][0] : '?')).join(' + ');
 
   // Justificación en frases, con los números que la respaldan.
   M.explain = (e, mapName, allIds) => {
     const id = e.id, L = [];
     const rankPos = [...allIds].sort((a, b) => M.ranked(b) - M.ranked(a)).indexOf(id) + 1;
     const n = M.n(id), [wp, np] = get(st.bPro, id);
-    L.push({ t: 'Ranked Masters/Pro', s: n
-      ? `${P(get(st.b, id)[0] / n)} de victorias en ${N(n)} partidas en ${mapName}` + (np >= 30 ? ` (solo Pro: ${P(wp / np)} en ${N(np)})` : '') + ` · aparece en ${P(M.pickRate(id))} de las partidas · nº ${rankPos} del mapa contando cuánto se juega (WR seguro ${P(wrC(id))})`
-      : `sin partidas en este mapa todavía; cuenta como 50 %`, v: e.ranked });
+    L.push({ t: SRC(), s: n
+      ? tr(`${P(get(st.b, id)[0] / n)} de victorias en ${N(n)} partidas (ponderadas) en ${mapName}`, `${P(get(st.b, id)[0] / n)} wins in ${N(n)} (weighted) games on ${mapName}`)
+        + (np >= 30 ? tr(` (solo lo más alto: ${P(wp / np)} en ${N(np)})`, ` (top level only: ${P(wp / np)} in ${N(np)})`) : '')
+        + tr(` · aparece en ${P(M.pickRate(id))} de las partidas · nº ${rankPos} del mapa contando cuánto se juega (WR seguro ${P(wrC(id))})`, ` · in ${P(M.pickRate(id))} of games · #${rankPos} on the map counting how much it is played (safe WR ${P(wrC(id))})`)
+      : tr('sin partidas en este mapa todavía; cuenta como 50 %', 'no games on this map yet; counts as 50%'), v: e.ranked });
     const t = M.tour(id);
     if (T && T.sets) {
-      L.push({ t: 'Torneos', s: t.sets || t.ban
-        ? `elegido en ${P(t.pick)} y baneado en ${P(t.ban)} de ${N(T.sets)} mapas de ${tLevel === 'mapa' ? 'este mapa' : 'este modo'}` + (t.n ? ` · ${P(t.w / t.n)} de victorias en ${N(t.n)} partidas pro` : '')
-        : `no se ha jugado en ${tLevel === 'mapa' ? 'este mapa' : 'este modo'} en torneos recientes`, v: e.tour });
+      const where = tLevel === 'mapa' ? tr('este mapa', 'this map') : tr('este modo', 'this mode');
+      L.push({ t: tr('Torneos', 'Tournaments'), s: t.sets || t.ban
+        ? tr(`elegido en ${P(t.pick)} y baneado en ${P(t.ban)} de ${N(T.sets)} mapas de ${where}`, `picked in ${P(t.pick)} and banned in ${P(t.ban)} of ${N(T.sets)} maps of ${where}`) + (t.n ? tr(` · ${P(t.w / t.n)} de victorias en ${N(t.n)} partidas pro`, ` · ${P(t.w / t.n)} wins in ${N(t.n)} pro games`) : '')
+        : tr(`no se ha jugado en ${where} en torneos recientes`, `not played on ${where} in recent tournaments`), v: e.tour });
       const ex = T.ex && T.ex[id] && T.ex[id][0];
-      if (ex) L.push({ t: 'Ejemplo pro', s: `${ex.team} lo jugó con ${ex.mates.map(nice).join(' y ')} contra ${ex.rival} en ${ex.map} (${ex.tour}, ${new Date(ex.date).toLocaleDateString('es-ES')}): ${ex.score}` });
+      if (ex) L.push({ t: tr('Ejemplo pro', 'Pro example'), s: tr(`${ex.team} lo jugó con ${ex.mates.map(nice).join(' y ')} contra ${ex.rival} en ${ex.map} (${ex.tour}, ${new Date(ex.date).toLocaleDateString(loc())}): ${ex.score}`, `${ex.team} played it with ${ex.mates.map(nice).join(' and ')} against ${ex.rival} on ${ex.map} (${ex.tour}, ${new Date(ex.date).toLocaleDateString(loc())}): ${ex.score}`) });
     }
     for (const y of e.Y) {
       // dato directo de la pareja (si hay partidas) + lo que dice el modelo entrenado, que también ve counters con pocas partidas
       const r = M.vsRaw(id, y), v = M.duel(id, y), fmv = M.fmPair(id, y);
-      if (Math.abs(v) >= 0.3) L.push({ t: v > 0 ? 'Le gana' : 'Le cuesta', s: `contra ${nice(y)}: ` + (r && r.n >= 20 ? `${P(r.wr)} en ${N(r.n)} partidas${r.map ? ' en este mapa' : ''}` : 'pocas partidas directas') + (M.hasFM ? ` · el modelo entrenado le da ${fmv >= 0 ? '+' : ''}${fmv.toFixed(1)} puntos` : '') + ` (aporta ${v >= 0 ? '+' : ''}${v.toFixed(1)} al % del equipo)`, v });
+      if (Math.abs(v) >= 0.3) L.push({ t: v > 0 ? tr('Le gana', 'Beats') : tr('Le cuesta', 'Struggles vs'), s: tr(`contra ${nice(y)}: `, `vs ${nice(y)}: `)
+        + (r && r.n >= 20 ? tr(`${P(r.wr)} en ${N(r.n)} partidas${r.map ? ' en este mapa' : ''}`, `${P(r.wr)} in ${N(r.n)} games${r.map ? ' on this map' : ''}`) : tr('pocas partidas directas', 'few direct games'))
+        + (M.hasFM ? tr(` · el modelo entrenado le da ${fmv >= 0 ? '+' : ''}${fmv.toFixed(1)} puntos`, ` · trained model gives ${fmv >= 0 ? '+' : ''}${fmv.toFixed(1)} points`) : '')
+        + tr(` (aporta ${v >= 0 ? '+' : ''}${v.toFixed(1)} al % del equipo)`, ` (adds ${v >= 0 ? '+' : ''}${v.toFixed(1)} to team win %)`), v });
     }
     for (const x of e.X) {
       const r = M.synRaw(id, x); const v = M.synergy(id, x);
-      if (r && r.n >= 20 && Math.abs(v) >= 0.8) L.push({ t: v > 0 ? 'Combina' : 'Combina mal', s: `con ${nice(x)}: ${P(r.wr)} juntos en ${N(r.n)} partidas (${v > 0 ? '+' : ''}${v.toFixed(1)})`, v });
+      if (r && r.n >= 20 && Math.abs(v) >= 0.8) L.push({ t: v > 0 ? tr('Combina', 'Synergy') : tr('Combina mal', 'Anti-synergy'), s: tr(`con ${nice(x)}: ${P(r.wr)} juntos en ${N(r.n)} partidas (${v > 0 ? '+' : ''}${v.toFixed(1)})`, `with ${nice(x)}: ${P(r.wr)} together in ${N(r.n)} games (${v > 0 ? '+' : ''}${v.toFixed(1)})`), v });
     }
     // La compo entera: lo que se busca con este pick y cómo respondería el rival
     {
       const F = e.F, k = archKey(F), ar = archOf(k);
-      const nm = k.split('-').map(c => CLS[c] ? CLS[c][0] : '?').join(' + ');
-      L.unshift({ t: 'Compo objetivo', s: F.map(nice).join(' + ') + (e.E.length ? ` contra ${e.E.map(nice).join(' + ')} (lo más probable que cojan)` : '') + ` · ≈${e.est.toFixed(1)} % de victoria estimado`, v: e.s });
-      L.push({ t: 'Tipo de compo', s: ar.n >= 15
-        ? `${nm}: en este mapa gana ${P(ar.wins / ar.n)} en ${N(ar.n)} partidas Masters/Pro, ${ar.v >= 0 ? '+' : ''}${ar.v.toFixed(1)} sobre lo que darían sus brawlers sueltos`
-        : `${nm}: casi no se juega en este mapa (${N(ar.n)} partidas)` + (ar.nMode ? `; en el modo, ${N(ar.nMode)} partidas` : ''), v: ar.v });
-      if (e.E.length === 3) { const ke = archKey(e.E), ae = archOf(ke); L.push({ t: 'Su tipo de compo', s: ke.split('-').map(c => CLS[c] ? CLS[c][0] : '?').join(' + ') + (ae.n >= 15 ? `: ${P(ae.wins / ae.n)} en ${N(ae.n)} partidas en este mapa` : ': casi no se juega aquí'), v: -ae.v }); }
+      L.unshift({ t: tr('Compo objetivo', 'Target comp'), s: F.map(nice).join(' + ') + (e.E.length ? tr(` contra ${e.E.map(nice).join(' + ')} (lo más probable que cojan)`, ` vs ${e.E.map(nice).join(' + ')} (their most likely picks)`) : '') + tr(` · ≈${e.est.toFixed(1)} % de victoria estimado`, ` · ≈${e.est.toFixed(1)}% estimated win`), v: e.s });
+      L.push({ t: tr('Tipo de compo', 'Comp type'), s: ar.n >= 15
+        ? tr(`${clsName(k)}: en este mapa gana ${P(ar.wins / ar.n)} en ${N(ar.n)} partidas, ${ar.v >= 0 ? '+' : ''}${ar.v.toFixed(1)} sobre lo que darían sus brawlers sueltos`, `${clsName(k)}: wins ${P(ar.wins / ar.n)} in ${N(ar.n)} games on this map, ${ar.v >= 0 ? '+' : ''}${ar.v.toFixed(1)} over its brawlers on their own`)
+        : tr(`${clsName(k)}: casi no se juega en este mapa (${N(ar.n)} partidas)`, `${clsName(k)}: barely played on this map (${N(ar.n)} games)`) + (ar.nMode ? tr(`; en el modo, ${N(ar.nMode)} partidas`, `; in the mode, ${N(ar.nMode)} games`) : ''), v: ar.v });
+      if (e.E.length === 3) { const ke = archKey(e.E), ae = archOf(ke); L.push({ t: tr('Su tipo de compo', 'Their comp type'), s: clsName(ke) + (ae.n >= 15 ? tr(`: ${P(ae.wins / ae.n)} en ${N(ae.n)} partidas en este mapa`, `: ${P(ae.wins / ae.n)} in ${N(ae.n)} games on this map`) : tr(': casi no se juega aquí', ': barely played here')), v: -ae.v }); }
       const pro = proComp(F);
-      if (pro) L.push({ t: 'Compo pro', s: pro });
+      if (pro) L.push({ t: tr('Compo pro', 'Pro comp'), s: pro });
     }
     for (const th of e.threats.slice(0, 2)) {
-      L.push({ t: 'Respuesta del rival', s: `si cogen ${nice(th.id)}: ` + th.hits.map(h => { const r = M.vsRaw(th.id, h.id); return `gana a ${nice(h.id)}` + (r && r.n >= 20 ? ` (${P(r.wr)} en ${N(r.n)}${r.map ? ' en este mapa' : ''})` : ''); }).join(', ') + '. Ya está descontado en la nota.' });
+      L.push({ t: tr('Respuesta del rival', 'Their answer'), s: tr(`si cogen ${nice(th.id)}: `, `if they pick ${nice(th.id)}: `) + th.hits.map(h => { const r = M.vsRaw(th.id, h.id); return tr(`gana a ${nice(h.id)}`, `beats ${nice(h.id)}`) + (r && r.n >= 20 ? ` (${P(r.wr)} ${tr('en', 'in')} ${N(r.n)}${r.map ? tr(' en este mapa', ' on this map') : ''})` : ''); }).join(', ') + tr('. Ya está descontado en la nota.', '. Already included in the score.') });
     }
-    if (!e.threats.length && e.theirs.length) L.push({ t: 'Respuesta del rival', s: 'ninguno de los que pueden coger castiga claramente a esta compo.' });
+    if (!e.threats.length && e.theirs.length) L.push({ t: tr('Respuesta del rival', 'Their answer'), s: tr('ninguno de los que pueden coger castiga claramente a esta compo.', 'none of their options clearly punishes this comp.') });
+    // Barómetros: a quién cubrimos, qué hueco dejamos y qué hace su último pick en el Monte Carlo
+    if (e.bar) {
+      const cov = e.bar.cover.filter(c => Math.abs(c.v) >= 0.3);
+      if (cov.length) L.push({ t: tr('Cubre', 'Covers'), s: cov.map(c => `${c.v > 0 ? tr('castiga a', 'punishes') : tr('sufre contra', 'suffers vs')} ${nice(c.id)} (${c.v > 0 ? '+' : ''}${c.v.toFixed(1)})`).join(' · '), v: cov.reduce((a, c) => a + c.v, 0) });
+      if (e.bar.open && e.bar.open.v >= 1) L.push({ t: tr('Hueco que dejáis', 'Gap you leave'), s: tr(`el castigo más fuerte que queda libre contra vuestra compo es ${nice(e.bar.open.id)} (−${e.bar.open.v.toFixed(1)}): si podéis, banéalo o cogedlo vosotros`, `the strongest punish still open against your comp is ${nice(e.bar.open.id)} (−${e.bar.open.v.toFixed(1)}): ban it or take it yourselves`), v: -e.bar.open.v });
+    }
+    if (e.mc) L.push({ t: 'Monte Carlo', s: tr(`${e.mc.S} drafts simulados (el rival elige según lo que más se juega aquí y lo que mejor le viene): ≈${e.est.toFixed(1)} % ± ${e.mc.sd.toFixed(1)}. Lo que suele coger: `, `${e.mc.S} simulated drafts (the rival picks by what is played here and what suits them best): ≈${e.est.toFixed(1)}% ± ${e.mc.sd.toFixed(1)}. Their usual picks: `)
+      + e.mc.their.map(o => `${nice(o.id)} ${Math.round(o.p * 100)} %`).join(', ')
+      + (e.mc.last ? tr(`. Su último pick: `, `. Their last pick: `) + e.mc.last.ids.slice(0, 3).map(o => `${nice(o.id)} ${Math.round(o.p * 100)} %`).join(', ') + tr(`; os quita ≈${Math.max(0, e.mc.last.hit).toFixed(1)}`, `; costs you ≈${Math.max(0, e.mc.last.hit).toFixed(1)}`) : tr('. Después de este no le queda pick: nadie os puede responder', '. No picks left for them after this: nobody can answer you')) });
     // Posición en el draft
     {
       const fl = M.firstLast(id, e.pool || allIds), worst = fl.ex[0];
       const vsW = worst && M.vsRaw(worst.id, id);
-      L.push({ t: 'Posición', s: `ahora es ${M.posName(e.at)}. Estimado: de first pick ≈ ${fl.first.toFixed(1)}% · de last pick ≈ ${fl.last.toFixed(1)}%` + (worst && worst.v >= 1 ? ` · su peor counter disponible es ${nice(worst.id)}` + (vsW && vsW.n >= 20 ? ` (le gana ${P(vsW.wr)} en ${N(vsW.n)} partidas)` : '') : ' · casi nadie le countera: buen blind pick') });
+      L.push({ t: tr('Posición', 'Position'), s: tr(`ahora es ${M.posName(e.at)}. Estimado: de first pick ≈ ${fl.first.toFixed(1)}% · de last pick ≈ ${fl.last.toFixed(1)}%`, `now it is ${M.posName(e.at)}. Estimate: as first pick ≈ ${fl.first.toFixed(1)}% · as last pick ≈ ${fl.last.toFixed(1)}%`)
+        + (worst && worst.v >= 1 ? tr(` · su peor counter disponible es ${nice(worst.id)}`, ` · its worst available counter is ${nice(worst.id)}`) + (vsW && vsW.n >= 20 ? tr(` (le gana ${P(vsW.wr)} en ${N(vsW.n)} partidas)`, ` (beats it ${P(vsW.wr)} in ${N(vsW.n)} games)`) : '') : tr(' · casi nadie le countera: buen blind pick', ' · hardly anything counters it: good blind pick')) });
       const d = M.slot(id);
       if (d && d.all[1] >= 6) {
-        const nm = ['1.ª selección', '2.ª-5.ª', 'última'];
-        L.push({ t: 'Posición en torneos', s: d.g.map((x, k) => x.n ? `${nm[k]}: ${P(x.wr)} en ${N(x.n)} partidas (${x.times} veces)` : `${nm[k]}: nunca`).join(' · ') + (st.slotMaps ? ` · de ${N(st.slotMaps)} mapas con first pick conocido` : ''), v: Math.abs(e.pos) >= 0.05 ? e.pos : undefined });
+        const nm = [tr('1.ª selección', '1st pick'), tr('2.ª-5.ª', '2nd-5th'), tr('última', 'last')];
+        L.push({ t: tr('Posición en torneos', 'Tournament position'), s: d.g.map((x, k) => x.n ? tr(`${nm[k]}: ${P(x.wr)} en ${N(x.n)} partidas (${x.times} veces)`, `${nm[k]}: ${P(x.wr)} in ${N(x.n)} games (${x.times} times)`) : tr(`${nm[k]}: nunca`, `${nm[k]}: never`)).join(' · ') + (st.slotMaps ? tr(` · de ${N(st.slotMaps)} mapas con first pick conocido`, ` · from ${N(st.slotMaps)} maps with known first pick`) : ''), v: Math.abs(e.pos) >= 0.05 ? e.pos : undefined });
       }
     }
-    if (e.conf > 0.1) L.push({ t: 'Pocos datos', s: `solo ${N(e.n)} partidas Masters/Pro en este mapa: para ordenar se le resta ${e.conf.toFixed(1)} por la poca confianza (el % no lo lleva). Con la recogida 24/7 se corrige sola.`, v: -e.conf });
-    { const ln = M.lanes(e.F); if (ln) L.push({ t: 'Líneas', s: e.F.map((x, i) => `${nice(x)} ${ln[i].toLowerCase()}`).join(' · ') + (e.lane < 0 ? ` (reparto forzado: ${e.lane.toFixed(1)})` : ''), v: e.lane < 0 ? e.lane : undefined }); }
+    if (e.conf > 0.1) L.push({ t: tr('Pocos datos', 'Little data'), s: tr(`solo ${N(e.n)} partidas en este mapa: para ordenar se le resta ${e.conf.toFixed(1)} por la poca confianza (el % no lo lleva). Con la recogida 24/7 se corrige sola.`, `only ${N(e.n)} games on this map: ${e.conf.toFixed(1)} is subtracted for ranking because of low confidence (not in the %). The 24/7 collection fixes it over time.`), v: -e.conf });
+    { const ln = M.lanes(e.F); if (ln) L.push({ t: tr('Líneas', 'Lanes'), s: e.F.map((x, i) => `${nice(x)} ${ln[i].toLowerCase()}`).join(' · ') + (e.lane < 0 ? tr(` (reparto forzado: ${e.lane.toFixed(1)})`, ` (forced split: ${e.lane.toFixed(1)})`) : ''), v: e.lane < 0 ? e.lane : undefined }); }
     const r = role(names[id]);
-    L.push({ t: 'Rol', s: `${CLS[r.c][0]} · ${r.lane === 'm' ? 'línea media' : r.lane === 's' ? 'lateral' : 'medio o lateral'}` });
+    L.push({ t: tr('Rol', 'Role'), s: `${CLS[r.c][0]} · ${r.lane === 'm' ? tr('línea media', 'mid lane') : r.lane === 's' ? tr('lateral', 'side lane') : tr('medio o lateral', 'mid or side')}` });
     return L;
   };
 
@@ -327,7 +426,7 @@ export function makeModel(st, names, nice) {
 
   M.lanes = list => {
     if (list.length < 3) return null;
-    const L = ['Lateral izq.', 'Medio', 'Lateral der.'];
+    const L = [tr('Lateral izq.', 'Left lane'), tr('Medio', 'Mid'), tr('Lateral der.', 'Right lane')];
     const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let best = null;
     for (const p of perms) {
@@ -337,5 +436,8 @@ export function makeModel(st, names, nice) {
     }
     return best.p.map(i => L[i]);
   };
+  // Igual, pero con el número de línea (0 izq., 1 medio, 2 der.) para emparejar líneas sin depender del idioma
+  M.laneIdx = list => { const n = M.lanes(list); if (!n) return null; const L = M.lanes.names(); return n.map(x => L.indexOf(x)); };
+  M.lanes.names = () => [tr('Lateral izq.', 'Left lane'), tr('Medio', 'Mid'), tr('Lateral der.', 'Right lane')];
   return M;
 }
