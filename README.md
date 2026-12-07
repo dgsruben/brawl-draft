@@ -2,9 +2,10 @@
 
 Asistente de draft de Brawl Stars: mapa → bans → picks en orden 1-2-2-1, con recomendación justificada para cada brawler. En español o inglés (botón ESP / ENG; en español los mapas salen traducidos).
 
-## Modos
-- **Competitivo**: la referencia máxima. Partidas de torneo y scrims de los equipos pro; el Ranked Masters III+ solo respalda (cuenta al 15 %).
-- **Ranked**: lo mismo que Competitivo más las partidas de Ranked Masters III o más, enteras.
+## Pestañas
+- **Hub**: base de datos competitiva (torneos y scrims). Por brawler: partidas, WR, bans, en qué modos y mapas se juega, qué equipos lo usan y con quién. Por mapa: prioridad de los pros (picks y bans) y compos más jugadas. Por equipo: sus brawlers, mapas y series. Filtros por periodo y por fuente.
+- **Partidas**: todas las series recogidas, con cada mapa, picks, bans y marcador. Se puede buscar por equipo, mapa, brawler o torneo.
+- **Draft**: mapa → bans → picks con la recomendación de cada paso. Torneos y scrims son la referencia; el Ranked Masters III+ solo respalda (cuenta al 15 %).
 
 ## Datos
 - **Scrims** (API oficial de Brawl Stars): el directorio `server/teams.json` tiene los equipos pro y los tags públicos de sus jugadores. Cada 30 minutos se miran sus registros de partidas y se guardan las partidas amistosas de modos competitivos en las que un lado tiene 2 o 3 jugadores del mismo equipo. Cada scrim se cuenta una vez aunque salga en el registro de varios jugadores. Pesan más si los dos lados son equipos conocidos, y lo antiguo pesa menos (la mitad cada 21 días).
@@ -12,10 +13,10 @@ Asistente de draft de Brawl Stars: mapa → bans → picks en orden 1-2-2-1, con
 - **Ranked Masters III+ y Pro** (API oficial): partidas de los últimos 14 días en las que los 6 jugadores están en Masters III o más. Masters I y II solo se usan, con poco peso, para entrenar el modelo.
 
 ## Modelo
-- Estadísticas por mapa con pesos (torneo 3, scrim 2, Ranked 1) y suavizado bayesiano: pocas partidas nunca ganan a muchas.
-- Modelo entrenado (máquina de factorización, como los predictores de draft de Dota 2) para counters y sinergias, examinado con las partidas más nuevas.
-- **Monte Carlo** del resto del draft: el rival elige según un posterior bayesiano (lo que más se juega en el mapa × lo que mejor le viene contra vuestra compo). Cada opción se juzga por la media de los drafts simulados.
-- **Barómetros**: a quién cubre vuestra compo, el hueco que deja libre y lo que suele hacer el último pick del rival.
+- La fuerza de cada brawler en el mapa sale de las estadísticas (torneo 3, scrim 2, Ranked 1, con suavizado bayesiano: pocas partidas nunca ganan a muchas) y de su presencia y WR en torneos. Un ban cuenta la mitad que un pick.
+- Un modelo entrenado (máquina de factorización) aporta solo counters y sinergias. Su fuerza propia por brawler venía casi toda del Ranked y empeoraba en el examen con partidas competitivas, así que no se usa.
+- Examen con las partidas competitivas más nuevas, nunca vistas: con este cambio, de los brawlers que eligen los pros en torneo, el 41 % estaban en el top 10 de la app (antes el 34 %).
+- El resto del draft se simula: el rival responde según lo que más se juega en el mapa y lo que mejor le viene contra vuestra compo.
 
 La GitHub Action `Recoger datos` se ejecuta cada 30 minutos, recoge partidas y publica `snapshot.json` en la rama `data`. La app lo descarga cada 10 minutos.
 

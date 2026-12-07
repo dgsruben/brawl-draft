@@ -90,14 +90,17 @@ export function trainFM(games, opt = {}) {
 }
 
 // Evaluación de un modelo exportado (el mismo cálculo que hace la app)
-export function fmLogit(M, W, Lo, map, mode) {
+// noStr: solo interacciones (counters y sinergias), sin la fuerza propia de cada brawler (b + mapa).
+export function fmLogit(M, W, Lo, map, mode, noStr = false) {
   const ix = M._ix || (M._ix = new Map(M.ids.map((id, i) => [id, i])));
   const k = M.k, mb = M.mb[map], Pm = M.Pm?.[mode], Qm = M.Qm?.[mode];
   const P = (i, f) => M.P[i][f] + (Pm ? Pm[i][f] : 0), Q = (i, f) => M.Q[i][f] + (Qm ? Qm[i][f] : 0);
   const w = W.map(x => ix.get(x)).filter(x => x != null), l = Lo.map(x => ix.get(x)).filter(x => x != null);
   let s = 0;
-  for (const a of w) s += M.b[a] + (mb ? mb[a] : 0);
-  for (const a of l) s -= M.b[a] + (mb ? mb[a] : 0);
+  if (!noStr) {
+    for (const a of w) s += M.b[a] + (mb ? mb[a] : 0);
+    for (const a of l) s -= M.b[a] + (mb ? mb[a] : 0);
+  }
   if (M.flags.cross) for (const a of w) for (const c of l) for (let f = 0; f < k; f++) s += P(a, f) * Q(c, f) - P(c, f) * Q(a, f);
   if (M.flags.syn) {
     const syn = t => { let v = 0; for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) for (let f = 0; f < k; f++) v += M.S[t[i]][f] * M.S[t[j]][f]; return v; };

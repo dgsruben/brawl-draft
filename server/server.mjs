@@ -14,6 +14,7 @@ import { exec } from 'node:child_process';
 import zlib from 'node:zlib';
 import { role, setClasses } from '../src/roles.js';
 import { trainFM, validate } from './fm.mjs';
+import { buildStats as buildStatsRaw, mapView, EMPTY } from './stats.mjs';
 
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
@@ -197,7 +198,7 @@ async function cycle() {
   saveF('battles.json', battles);
   saveF('scrims.json', scrims);
   saveF('players.json', Object.fromEntries(players));
-  statsCache.clear();
+  statsCache.clear(); dbCache = null;
   status.running = false; status.lastRun = Date.now();
   console.log(`[scrims] ${status.proCrawled} jugadores pro mirados · +${status.scrimsAdded} scrims · ${scrims.length} guardadas`);
   console.log(`[ranked] +${status.added} partidas · ${battles.length} en total · ${status.crawled} jugadores${status.lastError ? ' · ERROR: ' + status.lastError : ''}`);
@@ -299,7 +300,7 @@ async function fetchClasses() {
       for (const b of part) { const c = byTitle[norm(lqTitle(b.name))] || byTitle[norm(lqTitle(b.name) + ' (Brawler)')]; if (c) classes[b.name] = c; }
       await sleep(2500);
     }
-    saveF('classes.json', classes); setClasses(classes); statsCache.clear();
+    saveF('classes.json', classes); setClasses(classes); statsCache.clear(); dbCache = null;
     console.log('[clases] ' + Object.keys(classes).length + ' brawlers con clase oficial');
   } catch (e) { console.log('[clases] ERROR ' + e.message); }
 }
@@ -332,7 +333,7 @@ async function fetchTourney(force) {
     }
     tourney = { fetched: Date.now(), pages: list.length, sets };
     saveF('tourney.json', tourney);
-    statsCache.clear();
+    statsCache.clear(); dbCache = null;
     console.log(`[torneos] ${sets.length} mapas jugados en ${list.length} torneos`);
   } catch (e) { status.tourneyError = e.message; console.log('[torneos] ERROR ' + e.message); }
   status.tourneyRunning = false;
@@ -402,7 +403,7 @@ function tourneyStats() {
 }
 
 // Una sola fuente: partidas de Ranked en Masters o Pro (+ torneos aparte). Pro se guarda también por separado.
-let remote = null, remoteError = null;
+let remote = null, remoteError = null, dbCache = null;
 async function loadRemote() {
   try {
     const r = await fetch(cfg.remote + '?t=' + Date.now(), { headers: { 'Cache-Control': 'no-cache' } });
@@ -410,12 +411,12 @@ async function loadRemote() {
     const snap = await r.json();
     remote = snap; remoteError = null;
     brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.classes) { classes = snap.classes; setClasses(classes); }
-    statsCache.clear();
+    statsCache.clear(); dbCache = null;
     try { saveF('remote.json', snap); } catch { /* caché opcional */ }
     console.log(`[remoto] estadísticas de ${new Date(snap.generated).toLocaleString('es-ES')}: ${snap.stats.games} partidas Masters/Pro`);
   } catch (e) {
     remoteError = 'No se pudieron descargar las estadísticas: ' + e.message;
-    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; statsCache.clear(); } }
+    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; statsCache.clear(); dbCache = null; } }
   }
 }
 
@@ -440,52 +441,7 @@ function compGames() {
   return out;
 }
 
-// Estadísticas de un conjunto de partidas con peso: [victorias ponderadas, partidas ponderadas] por brawler,
-// pareja y tipo de compo, en global, por modo y por mapa.
-function buildStats(games, isPro) {
-  const inc = (o, k, won, w) => { const e = o[k] || (o[k] = [0, 0]); e[0] += won * w; e[1] += w; };
-  const key = (a, b) => (a < b ? a + '-' + b : b + '-' + a);
-  const s = { games: 0, pro: 0, raw: games.length, global: {}, modes: {}, maps: {}, vs: {}, syn: {} };
-  let newest = 0; for (const g of games) if (g.t > newest) newest = g.t;
-  for (const g of games) {
-    const w = g.wt ?? 1, pro = isPro(g);
-    s.games += w; if (pro) s.pro += w;
-    const md = s.modes[g.mode] || (s.modes[g.mode] = {});
-    const mp = s.maps[g.map] || (s.maps[g.map] = { name: g.map, mode: g.mode, id: g.mapId || 0, n: 0, nPro: 0, n24: 0, n21: 0, raw: 0, last: 0, b: {}, bPro: {}, syn: {}, vs: {}, arch: {} });
-    mp.n += w; mp.raw++; if (newest - g.t < 864e5) mp.n24++; if (newest - g.t < 21 * 864e5) mp.n21++;
-    if (pro) mp.nPro += w; if (g.t > mp.last) mp.last = g.t; if (!mp.id && g.mapId) mp.id = g.mapId; if (!mp.mode && g.mode) mp.mode = g.mode;
-    for (const [team, won] of [[g.w, 1], [g.l, 0]]) {
-      for (const x of team) { inc(s.global, x, won, w); inc(md, x, won, w); inc(mp.b, x, won, w); if (pro) inc(mp.bPro, x, won, w); }
-      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) if (team[i] !== team[j]) { inc(s.syn, key(team[i], team[j]), won, w); inc(mp.syn, key(team[i], team[j]), won, w); }
-    }
-    for (const a of g.w) for (const b of g.l) if (a !== b) { inc(s.vs, key(a, b), a < b ? 1 : 0, w); inc(mp.vs, key(a, b), a < b ? 1 : 0, w); }
-  }
-  // Tipos de compo (clases de los 3, p. ej. "sn-sn-tk"): cuánto ganan POR ENCIMA de lo que darían sus brawlers sueltos.
-  // residuo = resultado − (0,5 + WR medio propio − WR medio rival), con el WR de cada brawler en ese mapa.
-  const cls = {}; for (const b of brawlers) cls[b.id] = role(b.name).c;
-  const ck = t => t.map(x => cls[x] || 'x').sort().join('-');
-  s.archMode = {};
-  for (const g of games) {
-    const w = g.wt ?? 1, mp = s.maps[g.map];
-    const mwr = id => { const e = mp.b[id] || [0, 0]; return (e[0] + 10) / (e[1] + 20); };
-    const avg = t => t.reduce((a, x) => a + mwr(x), 0) / 3;
-    const dw = avg(g.w) - avg(g.l);
-    const am = s.archMode[g.mode] || (s.archMode[g.mode] = {});
-    for (const [team, won, d] of [[g.w, 1, dw], [g.l, 0, -dw]]) {
-      const r = won - (0.5 + d), k = ck(team);
-      for (const o of [mp.arch, am]) { const e = o[k] || (o[k] = [0, 0, 0]); e[0] += r * w; e[1] += w; e[2] += won * w; }
-    }
-  }
-  // por mapa solo se guardan parejas con datos suficientes (el archivo no crece sin control); números con 2 decimales
-  const prune = (o, min) => { for (const k in o) if (o[k][1] < min) delete o[k]; };
-  const r2 = x => Math.round(x * 100) / 100;
-  const round = o => { for (const k in o) o[k] = o[k].map(r2); };
-  for (const mp of Object.values(s.maps)) { prune(mp.syn, 8); prune(mp.vs, 8); prune(mp.arch, 5); for (const o of [mp.b, mp.bPro, mp.syn, mp.vs, mp.arch]) round(o); mp.n = r2(mp.n); mp.nPro = r2(mp.nPro); }
-  for (const am of Object.values(s.archMode)) { prune(am, 5); round(am); }
-  for (const o of [s.global, s.vs, s.syn, ...Object.values(s.modes)]) round(o);
-  s.games = r2(s.games); s.pro = r2(s.pro);
-  return s;
-}
+const buildStats = (games, isPro) => { const cls = {}; for (const b of brawlers) cls[b.id] = role(b.name).c; return buildStatsRaw(games, isPro, cls); };
 
 // Dos bloques de datos:
 //   competitivo → torneos (semis/finales en clasificatorios) + scrims de los equipos del directorio. La referencia máxima.
@@ -539,19 +495,33 @@ function scrimSets(limit = 40) {
     st.t = g.t;
     st.games.push({ t: g.t, map: g.map, mode: g.mode, a: aWon ? g.w : g.l, b: aWon ? g.l : g.w, aWon });
   }
-  return sets.sort((x, y) => y.t - x.t).slice(0, limit).map(st => ({ ...st, known: [!!st.ka, !!st.kb], games: st.games.slice(-12) }));
+  return sets.sort((x, y) => y.t - x.t).slice(0, limit).map(st => ({ ...st, known: [!!st.ka, !!st.kb], games: limit === Infinity ? st.games : st.games.slice(-12) }));
+}
+
+// Base de datos competitiva para el Hub y la pestaña Partidas: series (de torneo o scrim) con sus partidas.
+//   serie   { k: 't' torneo | 's' scrim, t: fecha, ev: torneo, a, b: equipos, sa, sb: mapas/partidas ganados, kn: [equipo a conocido, b], g: partidas }
+//   partida { m: mapa, mo: modo, a, b: ids de los 3 brawlers de cada lado, ba, bb: bans, sa, sb: resultado, fp: quién tuvo first pick (1 = a, 2 = b) }
+// Torneos: igual que en las estadísticas (sin clasificatorios ni Matcherino salvo semis y finales).
+function compDB() {
+  const ids = idByNorm(), canon = mapCanon(), cutoff = Date.now() - cfg.tourneyDays * 864e5;
+  const series = [], byKey = new Map();
+  for (const s of tourney.sets) {
+    if (s.date < cutoff || !keepSet(s)) continue;
+    const key = s.tour + '|' + s.t1 + '|' + s.t2 + '|' + s.date;
+    let se = byKey.get(key);
+    if (!se) { se = { k: 't', t: s.date, ev: s.tour, a: s.t1, b: s.t2, sa: 0, sb: 0, kn: [1, 1], g: [] }; byKey.set(key, se); series.push(se); }
+    const pid = l => l.map(n => ids[n] || 0);
+    se.g.push({ m: canon(s.map), mo: s.mode, a: pid(s.p1), b: pid(s.p2), ba: pid(s.b1).filter(Boolean), bb: pid(s.b2).filter(Boolean), sa: s.s1, sb: s.s2, fp: s.fp || 0 });
+    if (s.s1 > s.s2) se.sa++; else if (s.s2 > s.s1) se.sb++;
+  }
+  for (const st of scrimSets(Infinity)) {
+    series.push({ k: 's', t: st.start, ev: 'Scrim', a: st.ka || st.a, b: st.kb || st.b, sa: st.sa, sb: st.sb, kn: st.known.map(Number),
+      g: st.games.map(g => ({ m: g.map, mo: g.mode, a: g.a, b: g.b, sa: g.aWon ? 1 : 0, sb: g.aWon ? 0 : 1 })) });
+  }
+  return series.sort((x, y) => y.t - x.t);
 }
 
 // Une los dos bloques: el principal entero y el otro multiplicado por lam.
-const EMPTY = { games: 0, pro: 0, global: {}, modes: {}, maps: {}, vs: {}, syn: {}, archMode: {} };
-function mergeCounts(a = {}, b = {}, lam) {
-  const out = {};
-  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    const x = a[k], y = b[k], len = Math.max(x?.length || 0, y?.length || 0);
-    out[k] = Array.from({ length: len }, (_, i) => (x?.[i] || 0) + lam * (y?.[i] || 0));
-  }
-  return out;
-}
 function viewStats(s, src) {
   const C = s.comp || EMPTY;
   // competitivo: lo pro manda y el Ranked Masters III+ respalda al 15 %; ranked: las dos cosas enteras
@@ -615,16 +585,11 @@ const server = http.createServer(async (req, res) => {
     const s = computeStats();
     const V = viewStats(s, u.searchParams.get('src'));
     const name = u.searchParams.get('map');
-    const E = { n: 0, nPro: 0, b: {}, bPro: {}, syn: {}, vs: {}, arch: {} };
-    const mm = V.main.maps?.[name] || E, mb = V.back.maps?.[name] || E;
-    const mode = mm.mode || mb.mode || (tourney.sets.find(x => x.map === name) || {}).mode || '';
-    const L = V.lam, mg = (a, b) => mergeCounts(a, b, L);
+    const fallbackMode = (tourney.sets.find(x => x.map === name) || {}).mode || '';
+    const v = mapView(V.main, V.back, V.lam, name, fallbackMode), L = V.lam, mode = v.mode;
     const comp = s.comp || EMPTY;
     return send(res, 200, {
-      src: V.src, map: name, mode, games: (mm.n || 0) + L * (mb.n || 0), gamesPro: (mm.nPro || 0) + L * (mb.nPro || 0),
-      b: mg(mm.b, mb.b), bPro: mg(mm.bPro, mb.bPro), modeB: mg(V.main.modes?.[mode], V.back.modes?.[mode]), globalB: mg(V.main.global, V.back.global),
-      vs: mg(V.main.vs, V.back.vs), syn: mg(V.main.syn, V.back.syn), synM: mg(mm.syn, mb.syn), vsM: mg(mm.vs, mb.vs),
-      arch: mg(mm.arch, mb.arch), archMode: mg(V.main.archMode?.[mode], V.back.archMode?.[mode]),
+      src: V.src, ...v,
       // de dónde sale cada cosa (para enseñarlo en la app)
       parts: { comp: comp.maps?.[name]?.n || 0, compRaw: comp.maps?.[name]?.raw || 0, ranked: s.maps?.[name]?.n || 0, lam: L, scrims: comp.scrims || 0, tourneyGames: comp.tourneyGames || 0 },
       rank: s.rank, classes, total: (V.main.games || 0) + L * (V.back.games || 0),
@@ -634,6 +599,12 @@ const server = http.createServer(async (req, res) => {
     });
   }
   if (u.pathname === '/api/scrims') return send(res, 200, remote ? (remote.scrimSets || []) : scrimSets());
+  if (u.pathname === '/api/db') {
+    if (!dbCache) dbCache = remote?.db || compDB();
+    const mapIds = { ...(remote?.mapIds || {}) }; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
+    const teams = remote?.teams || TEAMS.map(t => ({ team: t.team, tier: t.tier }));
+    return send(res, 200, { series: dbCache, mapIds, teams, generated: remote?.generated || Date.now() });
+  }
   if (u.pathname === '/api/refresh' && req.method === 'POST') { cycle(); fetchTourney(true); return send(res, 202, { ok: true }); }
   serveStatic(u, res);
 });
@@ -655,7 +626,7 @@ async function collectOnce() {
   const { tourney: _t, ...stats } = s;
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const mapIds = {}; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
-  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), teams: TEAMS.map(t => ({ team: t.team, tier: t.tier })),
+  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), db: compDB(), teams: TEAMS.map(t => ({ team: t.team, tier: t.tier })),
     tourney: { fetched: tourney.fetched, pages: tourney.pages, sets: tourney.sets.filter(x => x.date >= cutoff) },
     collector: { players: players.size, proPlayers: teamTags.size, proCrawled: status.proCrawled, scrims: scrims.length, scrimsAdded: status.scrimsAdded, crawled: status.crawled, added: status.added, lastError: status.lastError, tourneyError: status.tourneyError, typesSeen: status.typesSeen, apiMode: apiBase === PROXY ? 'proxy' : 'directo', battles: battles.length } };
   fs.writeFileSync(path.join(HOME, 'snapshot.json'), JSON.stringify(snap));

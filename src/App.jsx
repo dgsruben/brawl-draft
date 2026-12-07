@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { makeModel } from './model.js';
 import { CLS, role, modeName, TIPS, img, mapImg, setClasses } from './roles.js';
 import { tr, setLang, loc, fmt, mapName } from './i18n.js';
+import { Portrait } from './ui.jsx';
+import { Hub, Partidas } from './Hub.jsx';
 
 // Las recomendaciones simulan el draft entero: se guardan por estado para no recalcular en cada tecla.
 const cacheStore = new WeakMap();
@@ -9,23 +11,14 @@ const cached = (st, k, f) => { let m = cacheStore.get(st); if (!m) cacheStore.se
 
 const KEY = 'draftRanked.v2';
 // src: 'comp' (competitivo: torneos + scrims) o 'ranked' (competitivo + Ranked Masters III+). lang: 'es' / 'en'.
-const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'], src: 'comp', lang: 'es' };
-const loadState = () => { try { return { ...initial, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return initial; } };
+const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'], src: 'comp', lang: 'es', tab: 'hub' };
+// Solo competitivo por ahora (torneos + scrims, con Ranked de respaldo)
+const loadState = () => { try { return { ...initial, ...JSON.parse(localStorage.getItem(KEY) || '{}'), src: 'comp' }; } catch { return initial; } };
 const ORDER = first => (first ? ['A', 'B', 'B', 'A', 'A', 'B'] : ['B', 'A', 'A', 'B', 'B', 'A']);
 const wrCls = w => (w >= 0.53 ? 'hi' : w >= 0.48 ? 'mid' : 'lo');
 const pct = x => (x * 100).toFixed(1) + '%';
 const sgn = x => (x >= 0 ? '+' : '') + x.toFixed(1);
 const ago = t => { if (!t) return tr('nunca', 'never'); const m = Math.round((Date.now() - t) / 60000); return m < 1 ? tr('ahora', 'just now') : m < 60 ? tr(`hace ${m} min`, `${m} min ago`) : tr(`hace ${Math.round(m / 60)} h`, `${Math.round(m / 60)} h ago`); };
-
-function Portrait({ id, name, size = 48, dim }) {
-  const [bad, setBad] = useState(false);
-  const col = CLS[role(name).c][1];
-  return (
-    <span className="por" style={{ width: size, height: size, '--c': col, opacity: dim ? 0.35 : 1 }}>
-      {!bad ? <img src={img(id)} alt="" loading="lazy" onError={() => setBad(true)} /> : <b>{(name || '?').slice(0, 2)}</b>}
-    </span>
-  );
-}
 
 export default function App() {
   const [S, setS] = useState(loadState);
@@ -35,7 +28,8 @@ export default function App() {
   const [st, setSt] = useState(null);
   const [q, setQ] = useState('');
   const [showKey, setShowKey] = useState(false);
-  const [scrims, setScrims] = useState([]);
+  const [db, setDb] = useState(null);
+  const [focus, setFocus] = useState(null);
   setLang(S.lang);
   const set = patch => setS(s => ({ ...s, ...(typeof patch === 'function' ? patch(s) : patch) }));
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* sin almacenamiento */ } }, [S]);
@@ -45,10 +39,11 @@ export default function App() {
       fetch('/api/status').then(r => r.json()).then(setStatus).catch(() => setStatus({ offline: true }));
       fetch('/api/maps?src=' + S.src).then(r => r.json()).then(setMaps).catch(() => {});
       fetch('/api/brawlers').then(r => r.json()).then(setBrawlers).catch(() => {});
-      fetch('/api/scrims').then(r => r.json()).then(setScrims).catch(() => {});
     };
     tick(); const t = setInterval(tick, 20000); return () => clearInterval(t);
   }, [S.src]);
+  // la base de datos competitiva se pide al arrancar y cuando llegan datos nuevos
+  useEffect(() => { fetch('/api/db').then(r => r.json()).then(setDb).catch(() => {}); }, [status?.lastRun]);
   useEffect(() => {
     if (!S.map) { setSt(null); return; }
     fetch(`/api/stats?src=${S.src}&map=` + encodeURIComponent(S.map)).then(r => (r.ok ? r.json() : null)).then(setSt).catch(() => setSt(null));
@@ -83,27 +78,32 @@ export default function App() {
     <header className="top">
       <div>
         <h1 className="brand"><img src="/logo.png" alt="" width="56" height="56" />OutDrafted</h1>
-        <DataLine status={status} st={st} src={S.src} />
+        <DataLine status={status} />
       </div>
       <div className="topright">
-        <div className="seg modesw" role="group" aria-label={tr('Modo', 'Mode')}>
-          <button aria-pressed={S.src === 'comp'} onClick={() => set({ src: 'comp' })} title={tr('Torneos y scrims de los equipos pro; el Ranked solo respalda', 'Pro tournaments and scrims; Ranked only as backup')}>{tr('Competitivo', 'Competitive')}</button>
-          <button aria-pressed={S.src === 'ranked'} onClick={() => set({ src: 'ranked' })} title={tr('Competitivo + Ranked Masters III o más', 'Competitive + Ranked Masters III and up')}>Ranked</button>
-        </div>
+        <nav className="tabs" aria-label={tr('Secciones', 'Sections')}>
+          {[['hub', 'Hub'], ['games', tr('Partidas', 'Games')], ['draft', 'Draft']].map(([k, l]) => (
+            <button key={k} className="tab" aria-pressed={S.tab === k} onClick={() => set({ tab: k })}>{l}</button>
+          ))}
+        </nav>
         <div className="seg lang" role="group" aria-label={tr('Idioma', 'Language')}>
           <button aria-pressed={S.lang === 'es'} onClick={() => set({ lang: 'es' })}>ESP</button>
           <button aria-pressed={S.lang === 'en'} onClick={() => set({ lang: 'en' })}>ENG</button>
         </div>
-        <nav className="steps">
-          {[['map', tr('1 · Mapa', '1 · Map')], ['bans', '2 · Bans'], ['draft', '3 · Draft']].map(([k, l]) => (
-            <button key={k} aria-pressed={S.step === k} disabled={k !== 'map' && !S.map} onClick={() => set({ step: k })}>{l}</button>
-          ))}
-          {!status?.remote && <button aria-pressed={showKey} onClick={() => setShowKey(v => !v)}>{tr('Clave API', 'API key')}</button>}
-        </nav>
       </div>
+      {S.tab === 'draft' && <nav className="steps">
+        {[['map', tr('1 · Mapa', '1 · Map')], ['bans', '2 · Bans'], ['draft', '3 · Draft']].map(([k, l]) => (
+          <button key={k} aria-pressed={S.step === k} disabled={k !== 'map' && !S.map} onClick={() => set({ step: k })}>{l}</button>
+        ))}
+        {!status?.remote && <button aria-pressed={showKey} onClick={() => setShowKey(v => !v)}>{tr('Clave API', 'API key')}</button>}
+      </nav>}
       {(showKey || keyProblem) && <div style={{ flexBasis: '100%' }}><Setup again problem={keyProblem} status={status} /></div>}
     </header>
   );
+
+  // ---------- Pestañas Hub y Partidas ----------
+  if (S.tab === 'hub') return <Shell>{header}<Hub db={db} names={names} nice={nice} openSeries={s => { setFocus(s); set({ tab: 'games' }); }} /></Shell>;
+  if (S.tab === 'games') return <Shell>{header}<Partidas db={db} names={names} nice={nice} focus={focus} setFocus={setFocus} /></Shell>;
 
   // ---------- Paso 1: mapa ----------
   if (S.step === 'map') {
@@ -115,9 +115,7 @@ export default function App() {
       <Shell>{header}
         <section className="panel">
           <div className="row"><h2>{tr('Elige el mapa', 'Pick the map')}</h2><input type="search" placeholder={tr('Buscar mapa…', 'Search map…')} value={q} onChange={e => setQ(e.target.value)} aria-label={tr('Buscar mapa', 'Search map')} /></div>
-          <p className="sub">{!recent.length ? tr('Cargando mapas…', 'Loading maps…') : S.src === 'comp'
-            ? tr('Mapas que han jugado los equipos pro en las últimas 3 semanas (scrims y torneos).', 'Maps the pro teams played in the last 3 weeks (scrims and tournaments).')
-            : tr('Mapas que están ahora mismo en Ranked (con partidas Masters en las últimas 24 horas).', 'Maps currently in Ranked (with Masters games in the last 24 hours).')}</p>
+          <p className="sub">{!recent.length ? tr('Cargando mapas…', 'Loading maps…') : tr('Mapas que han jugado los equipos pro en las últimas 3 semanas.', 'Maps the pro teams played in the last 3 weeks.')}</p>
           {Object.entries(byMode).map(([mode, ms]) => (
             <div key={mode}><h3>{modeName(mode)}</h3>
               <div className="maps">{ms.sort((a, b) => (b.n + b.sets * 50) - (a.n + a.sets * 50)).map(m => (
@@ -129,7 +127,6 @@ export default function App() {
             </div>
           ))}
         </section>
-        <Scrims sets={scrims} nice={nice} names={names} />
       </Shell>
     );
   }
@@ -161,9 +158,6 @@ export default function App() {
       <Shell>{header}
         <MapBanner info={mapInfo} name={S.map} st={st} />
         {M && <MapComps M={M} nice={nice} names={names} />}
-        {st?.fmEval && <p className="sub center">{tr(
-          `Modelo de draft entrenado con partidas pro y Ranked, examinado con ${fmt(st.fmEval.test)} partidas nuevas ${st.src === 'comp' ? 'pro ' : ''}que no había visto: acierta el ${(st.fmEval.acc * 100).toFixed(1)} % (solo con la fuerza de cada brawler, ${(st.fmEval.baseAcc * 100).toFixed(1)} %).`,
-          `Draft model trained on pro and Ranked games, tested on ${fmt(st.fmEval.test)} new ${st.src === 'comp' ? 'pro ' : ''}games it had never seen: ${(st.fmEval.acc * 100).toFixed(1)}% correct (brawler strength alone: ${(st.fmEval.baseAcc * 100).toFixed(1)}%).`)}</p>}
         <div className="two">
           <section className="panel">
             <div className="seg top"><span className="lbl">{tr('¿Quién tiene first pick?', 'Who has first pick?')}</span>
@@ -173,7 +167,7 @@ export default function App() {
             <p className="sub">{S.first
               ? tr('Ellos eligen al final y pueden counterear lo vuestro: banea lo que más gana contra los brawlers fuertes del mapa. El % es su WR estimado como last pick.', 'They pick last and can counter you: ban what beats the strong brawlers of the map. The % is its estimated WR as last pick.')
               : tr('Ellos eligen primero: banea lo que más gana cogido a ciegas, difícil de counterear. El % es su WR estimado como first pick.', 'They pick first: ban what wins blind and is hard to counter. The % is its estimated WR as first pick.')}
-              {' '}{tr('Datos:', 'Data:')} {M ? M.srcName() : ''}. {tr('Marca los bans de los dos equipos (hasta 6).', 'Mark both teams\' bans (up to 6).')}</p>
+              {' '}{tr('Marca los bans de los dos equipos (hasta 6).', 'Mark both teams\' bans (up to 6).')}</p>
             {sug.map(e => (
               <BanSug key={e.id} name={nice(e.id)} wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} est={e.est} first={!S.first} portrait={<Portrait id={e.id} name={names[e.id]} />} onBan={() => choose(e.id)} info={<>{S.first
                 ? <>{tr('De last pick', 'As last pick')} ≈ <b>{e.est.toFixed(1)}%</b> ({tr('WR real', 'real WR')} {pct(M.wrRaw(e.id) || 0)} {tr('en', 'in')} {fmt(M.n(e.id))} {tr('partidas', 'games')}{e.why.ex.length ? <> + {tr('castiga a', 'punishes')} {e.why.ex.map(h => { const r = M.vsRaw(e.id, h.id); return nice(h.id) + (r && r.n >= 20 ? tr(` (le gana ${pct(r.wr)} en ${fmt(r.n)})`, ` (beats it ${pct(r.wr)} in ${fmt(r.n)})`) : ''); }).join(tr(' y ', ' and '))}</> : null})</>
@@ -199,8 +193,7 @@ export default function App() {
     const double = order[idx + 1] === 'A';
     recTitle = tr('Qué coger ahora · ', 'What to pick now · ') + M.posName(idx);
     recSub = (idx === 0 ? 'First pick. ' : left ? '' : tr('Last pick: ya no os pueden counterear. ', 'Last pick: they cannot counter you anymore. '))
-      + tr('Cada opción se juzga por la compo final (fuerza en el mapa, enfrentamientos, sinergias, tipo de compo) en drafts simulados con Monte Carlo', 'Each option is judged by the final comp (map strength, matchups, synergies, comp type) over Monte Carlo simulated drafts')
-      + (left ? tr(`: el rival responde con sus ${left} pick${left > 1 ? 's' : ''} según lo que más se juega y lo que mejor le viene.`, `: the rival answers with their ${left} pick${left > 1 ? 's' : ''} by what is played most and what suits them best.`) : '.');
+      + tr('El % es la victoria estimada con la compo final, teniendo en cuenta lo que puede responder el rival.', 'The % is the estimated win chance with the final comp, accounting for what the rival can answer.');
     const { singles, pairs } = cached(st, 'A' + S.first + JSON.stringify(S.picks), () => {
       const singles = M.best(A, B, order, idx, pool);
       // Doble selección: parejas evaluadas juntas como compo (Monte Carlo más corto)
@@ -216,10 +209,9 @@ export default function App() {
     recs = <>
       {pairs && <div className="pairs"><h3>{tr('Doble selección: mejores parejas', 'Double pick: best pairs')}</h3>{pairs.map((p, i) => <div key={i} className="pair">
         <Portrait id={p.id} name={names[p.id]} size={40} /><Portrait id={p.also[0]} name={names[p.also[0]]} size={40} />
-        <div className="nm">{nice(p.id)} + {nice(p.also[0])} <small>{tr('compo', 'comp')} {p.F.map(nice).join(' + ')}</small></div>
-        <div className="sc">≈{p.est.toFixed(1)}%</div><button onClick={() => pickPair([p.id, p.also[0]])}>{tr('Elegir los dos', 'Pick both')}</button>
-        <div className="pairbaro"><Baro e={p} nice={nice} /></div></div>)}</div>}
-      {singles.slice(0, 7).map((e, i) => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn={tr('Elegir', 'Pick')} why={M.explain(e, mapLabel(S.map), allIds)} open={i === 0} />)}
+        <div className="nm">{nice(p.id)} + {nice(p.also[0])}{p.threats[0] && <small> {tr('ojo con', 'watch')} {nice(p.threats[0].id)}</small>}</div>
+        <div className="sc">{p.est.toFixed(0)}%</div><button onClick={() => pickPair([p.id, p.also[0]])}>{tr('Elegir los dos', 'Pick both')}</button></div>)}</div>}
+      {singles.slice(0, 6).map(e => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn={tr('Elegir', 'Pick')} why={() => M.explain(e, mapLabel(S.map), allIds)} />)}
     </>;
   } else if (cur === 'B') {
     recTitle = tr('Lo que puede coger el rival · ', 'What they may pick · ') + M.posName(idx);
@@ -228,14 +220,13 @@ export default function App() {
     const opts = cached(st, 'B' + S.first + JSON.stringify(S.picks), () => M.best(B, A, flip, idx, pool).slice(0, 6));
     recs = opts.map(e => {
       const resp = e.theirs[0];
-      return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn={tr('Lo coge', 'They pick it')} enemy extra={resp && <>{tr('vuestra respuesta', 'your answer')}: <b>{nice(resp.id)}</b></>} why={M.explain(e, mapLabel(S.map), allIds)} />;
+      return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn={tr('Lo coge', 'They pick it')} enemy extra={resp && <>{tr('vuestra respuesta', 'your answer')}: <b>{nice(resp.id)}</b></>} why={() => M.explain(e, mapLabel(S.map), allIds)} />;
     });
   } else if (idx >= 6) {
     const p = M.parts(A, B), tot = M.teamV(A, B);
-    recTitle = tr('Resumen del draft', 'Draft summary'); recSub = tr('Victoria estimada de vuestra compo contra la suya en este mapa.', 'Estimated win chance of your comp against theirs on this map.') + ' ' + tr('Datos:', 'Data:') + ' ' + M.srcName() + '.';
+    recTitle = tr('Resumen del draft', 'Draft summary'); recSub = tr('Victoria estimada de vuestra compo contra la suya en este mapa.', 'Estimated win chance of your comp against theirs on this map.');
     recs = <><p className="big" style={{ color: tot >= 0 ? 'var(--grn)' : 'var(--red)' }}>≈{(50 + tot).toFixed(1)}%</p>
-      <p className="why">{tr('Fuerza en el mapa', 'Map strength')} {sgn(p.ind)} · {tr('enfrentamientos', 'matchups')} {sgn(p.vs)} · {tr('sinergias', 'synergies')} {sgn(p.syn)} · {tr('tipo de compo', 'comp type')} {sgn(p.arch)}{M.hasFM ? ' · ' + tr('modelo entrenado', 'trained model') + ' ' + sgn(p.fm) : ''}</p>
-      {st?.fmEval && <p className="sub">{tr(`Ojo: el draft decide una parte de la partida, no toda. Probado con ${fmt(st.fmEval.test)} partidas nuevas, el modelo acierta el ${(st.fmEval.acc * 100).toFixed(1)} % (solo con la fuerza de cada brawler, ${(st.fmEval.baseAcc * 100).toFixed(1)} %).`, `Note: the draft decides part of the game, not all of it. Tested on ${fmt(st.fmEval.test)} new games, the model is right ${(st.fmEval.acc * 100).toFixed(1)}% of the time (brawler strength alone: ${(st.fmEval.baseAcc * 100).toFixed(1)}%).`)}</p>}</>;
+      <p className="sub">{tr('El draft decide una parte de la partida, no toda.', 'The draft decides part of the game, not all of it.')}</p></>;
   }
 
   const slots = (t, list, lanes) => {
@@ -304,49 +295,26 @@ function BanSug({ name, wr, n, wrc, est, first, portrait, onBan, info }) {
   );
 }
 
-// Barómetros de un pick: a quién cubre la compo, el hueco que deja y qué suele hacer su último pick (Monte Carlo).
-// Las barras van de −3 a +3 puntos de % de victoria.
-function Baro({ e, nice }) {
-  if (!e.bar) return null;
-  const meter = (v, label, title) => {
-    const w = Math.min(50, Math.abs(v) / 3 * 50);
-    return <span className="meter" title={title}><i className={v >= 0 ? 'pos' : 'neg'} style={{ width: w + '%', left: v >= 0 ? '50%' : 50 - w + '%' }} /><b>{label}</b></span>;
-  };
-  const cover = e.bar.cover;
-  const last = e.mc?.last;
-  return (
-    <div className="baro">
-      {cover.map(c => <React.Fragment key={c.id}>{meter(c.v, `${tr('cubre', 'covers')} ${nice(c.id)} ${sgn(c.v)}`, tr('Cuánto castiga vuestra compo a este brawler suyo', 'How much your comp punishes this brawler of theirs'))}</React.Fragment>)}
-      {e.bar.open && meter(-e.bar.open.v, `${tr('hueco', 'gap')}: ${nice(e.bar.open.id)} −${e.bar.open.v.toFixed(1)}`, tr('El mejor castigo que queda libre contra vuestra compo', 'The best punish still open against your comp'))}
-      {last && meter(-Math.max(0, last.hit), `${tr('su last', 'their last')}: ${last.ids.slice(0, 2).map(o => `${nice(o.id)} ${Math.round(o.p * 100)}%`).join(' / ')}`, tr('Su último pick en los drafts simulados y lo que os quita', 'Their last pick in the simulated drafts and what it costs you'))}
-      {e.mc && <span className="mcsd" title={tr('Dispersión entre los drafts simulados', 'Spread across simulated drafts')}>MC ±{e.mc.sd.toFixed(1)}</span>}
-    </div>
-  );
-}
-
-function Rec({ e, M, nice, names, onPick, btn, extra, why, open, enemy }) {
+// Tarjeta de recomendación: retrato, nombre, % y una línea clara. El detalle, detrás del ojo.
+function Rec({ e, M, nice, names, onPick, btn, extra, why, enemy }) {
+  const [open, setOpen] = useState(false);
   const w = Math.max(6, Math.min(100, (e.est - 35) * 3.3));
-  const who = enemy ? tr('Su compo', 'Their comp') : tr('Compo', 'Comp');
+  const line = [];
+  for (const r of e.reasons.slice(0, 2)) line.push(r.k === 'gana' ? <b key={'g' + r.id}>{tr('gana a', 'beats')} {nice(r.id)}</b> : r.k === 'pierde' ? <em key={'p' + r.id}>{tr('sufre con', 'struggles vs')} {nice(r.id)}</em> : <span key={'s' + r.id}>{tr('combina con', 'pairs with')} {nice(r.id)}</span>);
+  if (e.threats[0]) line.push(<em key="t">{tr('ojo con', 'watch')} {nice(e.threats[0].id)}</em>);
   return (
     <div className="rec">
       <Portrait id={e.id} name={names[e.id]} size={52} />
       <div>
-        <div className="nm">{nice(e.id)} <WrBadge wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} />{M.n(e.id) < 150 && <small className="wr lo">{tr('pocos datos', 'little data')}</small>}</div>
+        <div className="nm">{nice(e.id)}{M.n(e.id) < 25 && <small className="wr lo">{tr('pocos datos', 'little data')}</small>}</div>
         <div className="bar"><span style={{ width: w + '%' }} /></div>
-        <div className="compo">{who}: {e.F.map((x, i) => <span key={x} className={x === e.id ? 'me' : ''}>{i ? ' + ' : ''}{nice(x)}</span>)}
-          {e.E.length > 0 && <> <span className="vs">vs</span> {e.E.map(nice).join(' + ')}</>}</div>
-        {!enemy && <Baro e={e} nice={nice} />}
-        <div className="why">
-          {e.reasons.map((r, i) => <span key={i}>{i ? ' · ' : ''}{r.k === 'gana' ? <b>{tr('gana a', 'beats')} {nice(r.id)}</b> : r.k === 'pierde' ? <em>{tr('pierde con', 'loses to')} {nice(r.id)}</em> : <>{tr('combina con', 'synergy with')} {nice(r.id)}</>}</span>)}
-          {e.threats.length > 0 && <span>{e.reasons.length ? ' · ' : ''}<em>{tr('ojo con', 'watch out for')} {e.threats.slice(0, 2).map(t => nice(t.id)).join(', ')}</em></span>}
-          {extra && <span> · {extra}</span>}
-        </div>
-        {why && <details className="whybox" open={open}><summary>{tr('Por qué', 'Why')} {nice(e.id)}</summary>
-          <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">≈{e.est.toFixed(1)}% = 50 + ({tr('vuestra compo − la suya, con pesos aprendidos de partidas reales', 'your comp − theirs, with weights learned from real games')}: {tr('fuerza en el mapa', 'map strength')} {sgn(e.ind)}, {tr('enfrentamientos', 'matchups')} {sgn(e.vs)}, {tr('sinergias', 'synergies')} {sgn(e.syn)}, {tr('tipo de compo', 'comp type')} {sgn(e.arch)}{M.hasFM ? <>, {tr('modelo entrenado (counters y sinergias)', 'trained model (counters and synergies)')} {sgn(e.fm)}</> : null}){Math.abs(e.pos) >= 0.05 ? ' + ' + tr('posición', 'position') + ' ' + sgn(e.pos) : ''}{e.mc ? tr(`; media de ${e.mc.S} drafts simulados`, `; average of ${e.mc.S} simulated drafts`) : tr(' (con la compo final simulada)', ' (with the simulated final comp)')}</div>
-        </details>}
+        <div className="why">{line.map((x, i) => <React.Fragment key={i}>{i ? ' · ' : ''}{x}</React.Fragment>)}{extra && <>{line.length ? ' · ' : ''}{extra}</>}</div>
+        {open && why && <ul className="whylist">{why().map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}</li>)}</ul>}
       </div>
-      <div className="act"><div className="sc">≈{e.est.toFixed(1)}%</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
+      <div className="act"><div className="sc">{e.est.toFixed(0)}%</div>
+        <div className="row"><button className={'eye' + (open ? ' on' : '')} onClick={() => setOpen(o => !o)} title={open ? tr('Ocultar detalle', 'Hide detail') : tr('Ver por qué', 'See why')} aria-pressed={open}>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" />{open && <path d="M3 3l18 18" />}</svg>
+        </button><button onClick={() => onPick(e.id)}>{btn}</button></div></div>
     </div>
   );
 }
@@ -385,9 +353,9 @@ function MapComps({ M, nice, names }) {
   const row = (x, cls) => <li key={x.k}><span className={'wr ' + cls}>{(x.wr * 100).toFixed(1)}%</span> <b>{name(x.k)}</b> <small>{fmt(x.n)} {tr('partidas', 'games')} · {x.v >= 0 ? '+' : ''}{x.v.toFixed(1)} {tr('sobre sus brawlers sueltos', 'over its brawlers alone')}</small></li>;
   return (
     <section className="panel mapcomps"><h2>{tr('Cómo se juega este mapa', 'How this map is played')}</h2>
-      <p className="sub">{tr('Tipos de compo (clases de los 3) en este mapa', 'Comp types (classes of the 3) on this map')} · {M.srcName()}. {tr('El + o − es lo que ganan por encima de lo que darían sus brawlers sueltos: lo que aporta la compo en sí.', 'The + or − is what they win above their brawlers alone: what the comp itself adds.')}</p>
+      {list.length > 0 && <p className="sub">{tr('Tipos de compo (clases de los 3) en este mapa', 'Comp types (classes of the 3) on this map')} · {M.srcName()}. {tr('El + o − es lo que ganan por encima de lo que darían sus brawlers sueltos: lo que aporta la compo en sí.', 'The + or − is what they win above their brawlers alone: what the comp itself adds.')}</p>}
       <div className="two">
-        <div><h3>{tr('Funcionan', 'Work')}</h3><ul>{good.map(x => row(x, 'hi'))}</ul>{bad.length > 0 && <><h3>{tr('Evitar', 'Avoid')}</h3><ul>{bad.map(x => row(x, 'lo'))}</ul></>}</div>
+        {good.length > 0 && <div><h3>{tr('Funcionan', 'Work')}</h3><ul>{good.map(x => row(x, 'hi'))}</ul>{bad.length > 0 && <><h3>{tr('Evitar', 'Avoid')}</h3><ul>{bad.map(x => row(x, 'lo'))}</ul></>}</div>}
         {pro.length > 0 && <div><h3>{tr('Compos de torneo', 'Tournament comps')} ({M.tLevel === 'mapa' ? tr('este mapa', 'this map') : tr('este modo', 'this mode')})</h3><ul>{pro.map(([k, c]) => <li key={k} className="procomp">
           {k.split('-').map(Number).map(id => <Portrait key={id} id={id} name={names[id]} size={30} />)} <span>{k.split('-').map(Number).map(nice).join(' + ')} <small>{c[2]} {c[2] === 1 ? tr('vez', 'time') : tr('veces', 'times')} · {c[3]} {tr('sets ganados', 'sets won')} · {c[0]}-{c[1]}</small></span></li>)}</ul></div>}
       </div>
@@ -409,44 +377,14 @@ function MapBanner({ info, name, st }) {
   );
 }
 
-// Scrims recientes de los equipos del directorio (de sus registros de partidas en la API oficial)
-function Scrims({ sets, nice, names }) {
-  const [all, setAll] = useState(false);
-  if (!sets || !sets.length) return (
-    <section className="panel scrims"><h2>{tr('Scrims recientes', 'Recent scrims')}</h2>
-      <p className="sub">{tr('Todavía no hay scrims recogidas. El bot mira cada 30 minutos los registros de los jugadores de los equipos pro y guarda sus partidas amistosas (2 o 3 jugadores del mismo equipo en un lado).', 'No scrims collected yet. Every 30 minutes the bot checks the pro players\' battle logs and keeps their friendly games (2 or 3 players of the same team on one side).')}</p></section>
-  );
-  const list = all ? sets : sets.slice(0, 6);
-  return (
-    <section className="panel scrims"><h2>{tr('Scrims recientes', 'Recent scrims')}</h2>
-      <p className="sub">{tr('Partidas amistosas entre equipos pro, agrupadas en sets. Cuentan en el modo Competitivo.', 'Friendly games between pro teams, grouped into sets. They count in Competitive mode.')}</p>
-      <div className="scrimgrid">{list.map((s, i) => (
-        <div key={i} className="scrim">
-          <div className="sh"><span>{s.games.length} {tr('partidas', 'games')}</span><span>{new Date(s.t).toLocaleDateString(loc(), { day: 'numeric', month: 'short' })}</span></div>
-          <div className="sv"><b className={s.known[0] ? '' : 'unk'}>{s.ka || tr('Desconocido', 'Unknown')}</b><span className="score"><i className={s.sa >= s.sb ? 'w' : ''}>{s.sa}</i> - <i className={s.sb > s.sa ? 'w' : ''}>{s.sb}</i></span><b className={s.known[1] ? '' : 'unk'}>{s.kb || tr('Desconocido', 'Unknown')}</b></div>
-          {(!s.known[0] || !s.known[1]) && <div className="sub">{!s.known[0] ? s.a : s.b}</div>}
-          <div className="sg">{s.games.slice(-3).map((g, j) => <div key={j} className={'sgl' + (g.aWon ? ' aw' : ' bw')}>
-            <span className="pp">{g.a.map(id => <Portrait key={id} id={id} name={names[id]} size={22} />)}</span>
-            <small>{mapName(g.map)}</small>
-            <span className="pp">{g.b.map(id => <Portrait key={id} id={id} name={names[id]} size={22} />)}</span></div>)}</div>
-        </div>))}</div>
-      {sets.length > 6 && <div className="row center"><button onClick={() => setAll(v => !v)}>{all ? tr('Ver menos', 'Show less') : tr(`Ver las ${sets.length}`, `Show all ${sets.length}`)}</button></div>}
-    </section>
-  );
-}
-
-function DataLine({ status, st, src }) {
+// Una sola línea: de dónde salen los datos y cuándo se actualizaron
+function DataLine({ status }) {
   if (!status) return <div className="sub">{tr('Conectando…', 'Connecting…')}</div>;
   const t = status.tourney || {}, c = status.comp || {};
   return (
     <div className="sub">
-      <span className="modetag">{src === 'ranked' ? tr('Modo Ranked', 'Ranked mode') : tr('Modo Competitivo', 'Competitive mode')}</span>{' '}
-      <span className={c.scrims ? 'okTxt' : 'warnTxt'}>{fmt(c.scrims)} scrims</span> {tr(`de ${fmt(c.proPlayers)} jugadores pro`, `from ${fmt(c.proPlayers)} pro players`)} · <span className={t.sets ? 'okTxt' : 'warnTxt'}>{fmt(t.sets || 0)} {tr('mapas de torneo', 'tournament maps')}</span> ({tr('sin clasificatorios ni Matcherino salvo semis y finales', 'no qualifiers or Matcherino except semis and finals')})
-      {' · '}<span className={status.games >= 3000 ? 'okTxt' : 'warnTxt'}>{fmt(status.games)} {tr('partidas Ranked Masters III+', 'Ranked Masters III+ games')}</span> ({fmt(status.gamesPro || 0)} Pro)
-      {' · '}{tr('actualizado', 'updated')} {ago(status.lastRun)}{status.remote ? tr(' (se recogen 24/7 en GitHub)', ' (collected 24/7 on GitHub)') : ''}
-      {status.running && ` · ${tr('recogiendo', 'collecting')} ${status.progress}%`}
-      {status.lastError && <><br /><span className="warnTxt">API: {status.lastError}</span></>}
-      {status.tourneyError && <><br /><span className="warnTxt">{tr('Torneos', 'Tournaments')}: {status.tourneyError}</span></>}
+      {tr('Datos', 'Data')}: <b className="okTxt">{fmt(c.scrims)} scrims</b> {tr('de equipos pro', 'from pro teams')} · <b className="okTxt">{fmt(t.sets || 0)} {tr('mapas de torneo', 'tournament maps')}</b> · {tr('respaldo: Ranked Masters III+', 'backup: Ranked Masters III+')} · {tr('actualizado', 'updated')} {ago(status.lastRun)}
+      {status.lastError && !/BS_TOKEN/.test(status.lastError) && <><br /><span className="warnTxt">API: {status.lastError}</span></>}
     </div>
   );
 }
