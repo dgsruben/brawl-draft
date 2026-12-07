@@ -301,7 +301,8 @@ function parsePage(title, text) {
       const bans = n => [1, 2, 3].map(i => norm(field(mp, `t${n}b${i}`))).filter(Boolean);
       const p1 = picks(1), p2 = picks(2);
       const s1 = +field(mp, 'score1') || 0, s2 = +field(mp, 'score2') || 0;
-      if (p1.length !== 3 || p2.length !== 3 || s1 + s2 === 0) continue;
+      // mapas sin draft escrito: se guardan igual (cuentan para el resultado del equipo, no para los brawlers)
+      if (s1 + s2 === 0 || (p1.length && p1.length !== 3) || (p2.length && p2.length !== 3) || !field(mp, 'map')) continue;
       const map = field(mp, 'map');
       sets.push({ date, tour, tier, page: title, map, mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2,
         fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0, late: isLate,
@@ -428,7 +429,7 @@ async function fetchInfo(force) {
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
   // datos de una versión anterior (sin torneos de terceros ni bans globales): se vuelven a descargar
-  if (!force && tourney.v === 2 && Date.now() - tourney.fetched < 12 * 36e5) return;
+  if (!force && tourney.v === 3 && Date.now() - tourney.fetched < 12 * 36e5) return;
   status.tourneyRunning = true; status.tourneyError = null;
   try {
     // todas las páginas de Liquipedia con drafts (picks y bans) editadas en el periodo: oficiales y de terceros
@@ -441,6 +442,14 @@ async function fetchTourney(force) {
       off = r.continue.sroffset;
     }
     const since = Date.now() - cfg.tourneyDays * 864e5;
+    // además, todas las páginas donde aparece un equipo del directorio (aunque no tengan drafts)
+    for (const t of TEAMS) {
+      try {
+        const r = await lq({ action: 'query', list: 'search', srsearch: 'insource:"TeamOpponent|' + t.team.replace(/"/g, '') + '"', srlimit: '500', srprop: 'timestamp' });
+        for (const x of r?.query?.search || []) if (!found.has(x.title)) found.set(x.title, x.timestamp);
+      } catch (e) { console.log('[torneos] búsqueda de ' + t.team + ': ' + e.message); }
+      await sleep(2500);
+    }
     const titles = [...found].filter(([t, ts]) => Date.parse(ts) >= since && !/Showmatch/i.test(t)).map(e => e[0]);
     const list = titles, sets = [];
     for (let i = 0; i < list.length; i += 25) {
@@ -451,7 +460,7 @@ async function fetchTourney(force) {
       }
       await sleep(2500);
     }
-    tourney = { v: 2, fetched: Date.now(), pages: list.length, sets };
+    tourney = { v: 3, fetched: Date.now(), pages: list.length, sets };
     saveF('tourney.json', tourney);
     statsCache.clear(); dbCache = null;
     console.log(`[torneos] ${sets.length} mapas jugados en ${list.length} torneos`);
@@ -471,7 +480,8 @@ function idByNorm() {
 // Clasificatorios y Matcherino: solo semifinales y final (s.late)
 const EXCLUDE = /qualif|road to|matcherino|open/i;
 const keepTour = t => !EXCLUDE.test(t || '');
-const keepSet = s => (!s.tier || s.tier === 'o') && (keepTour(s.tour) || s.late);
+const hasDraft = s => s.p1?.length === 3 && s.p2?.length === 3;
+const keepSet = s => hasDraft(s) && (!s.tier || s.tier === 'o') && (keepTour(s.tour) || s.late);
 // Liquipedia a veces escribe el mapa con otras mayúsculas ("Case of The Mondays"): se usa el nombre de la API
 function mapCanon() {
   const m = new Map();

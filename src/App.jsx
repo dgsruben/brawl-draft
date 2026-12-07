@@ -4,7 +4,7 @@ import { CLS, role, modeName, TIPS, img, mapImg, setClasses } from './roles.js';
 import { tr, setLang, loc, fmt, mapName } from './i18n.js';
 import { Portrait } from './ui.jsx';
 import { Layout } from './pro/Layout.jsx';
-import { filterSeries, aggregate } from './pro/data.js';
+import { filterSeries, aggregate, modeLabel } from './pro/data.js';
 import { teamOf } from './pro/kit.jsx';
 import * as P from './pro/pages.jsx';
 
@@ -111,6 +111,7 @@ export default function App() {
       brawler: [nice(pp.br), [['Brawlers', 'brawlers']], () => <P.BrawlerPage key={pp.br} X={X} id={pp.br} />],
       maps: [tr('Mapas', 'Maps'), null, () => <P.Maps X={X} />],
       map: [pp.map, [[tr('Mapas', 'Maps'), 'maps']], () => <P.MapPage key={pp.map} X={X} m={pp.map} />],
+      mode: [modeLabel(pp.mode), [[tr('Mapas', 'Maps'), 'maps']], () => <P.ModePage key={pp.mode} X={X} mode={pp.mode} />],
       bans: [tr('Bans', 'Ban intel'), null, () => <P.Bans X={X} />],
       comps: [tr('Composiciones', 'Compositions'), null, () => <P.Comps X={X} />],
       matches: [tr('Partidas', 'Matches'), null, () => <P.Matches key={pp.open ? pp.open.t : 'm'} X={X} open={pp.open} />],

@@ -1,13 +1,14 @@
 // Piezas de la interfaz competitiva: tablas ordenables tipo hoja de cálculo, equipos con logo, brawlers, tarjetas y cifras.
 import React, { useState } from 'react';
 import { img, mapImg } from '../roles.js';
+import { tr } from '../i18n.js';
 import { teamKey, titleCase, modeLabel, MODE_COLOR } from './data.js';
 
 export const pct = (x, d = 1) => (x * 100).toFixed(d) + '%';
 export const num = n => Math.round(n).toLocaleString('en-US');
 export const day = t => new Date(t).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 export const dayTime = t => new Date(t).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-export const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : Math.round(m / 1440) + 'd ago'; };
+export const ago = t => { const m = Math.round((Date.now() - t) / 60000), v = m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d'; return tr('hace ' + v, v + ' ago'); };
 
 // Datos de un equipo: Liquipedia (nombre oficial, logo, región) y si no, el directorio o el nombre tal cual
 export function teamOf(db, raw) {

@@ -11,7 +11,7 @@ export const NAV = () => [
   [tr('Historial', 'History'), [['matches', tr('Partidas', 'Matches'), '≡']]],
   [tr('Herramientas', 'Tools'), [['draft', tr('Asistente de draft', 'Draft assistant'), '✦']]],
 ];
-const PARENT = { team: 'teams', brawler: 'brawlers', map: 'maps' };
+const PARENT = { team: 'teams', brawler: 'brawlers', map: 'maps', mode: 'maps' };
 
 export function Layout({ page, go, lang, setLang, f, setF, db, status, title, crumbs, children }) {
   const cur = PARENT[page] || page;
@@ -27,7 +27,7 @@ export function Layout({ page, go, lang, setLang, f, setF, db, status, title, cr
           </div>))}
         </nav>
         <div className="sfoot">
-          <div className="sync"><i className={fresh ? 'ok' : ''} />{db?.generated ? tr('Datos ', 'Data ') + ago(db.generated) : tr('Cargando…', 'Loading…')}</div>
+          <div className="sync"><i className={fresh ? 'ok' : ''} />{db?.generated ? tr('Datos: ', 'Data: ') + ago(db.generated) : tr('Cargando…', 'Loading…')}</div>
           <small>Liquipedia (CC BY-SA 3.0) · Brawl Stars API</small>
           <Seg value={lang} set={setLang} opts={[['es', 'ES'], ['en', 'EN']]} />
         </div>

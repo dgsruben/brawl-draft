@@ -29,32 +29,41 @@ export function filterSeries(series, f) {
 const inc = (o, k, n, w) => { const e = o[k] || (o[k] = [0, 0]); e[0] += n; e[1] += w; };
 const compKey = ids => [...ids].sort((x, y) => x - y).join('-');
 
-// Recorre cada partida (draft) con los dos lados ya resueltos
-export function eachGame(series, fn, { map, mode } = {}) {
+const drafted = g => g.a && g.a.length === 3 && g.b && g.b.length === 3 && g.a.every(Boolean) && g.b.every(Boolean);
+export const hasDraft = drafted;
+
+// Recorre cada partida con draft (los 3 brawlers de cada lado), con los dos lados ya resueltos.
+// all: también los mapas de torneo con resultado pero sin draft escrito en Liquipedia.
+export function eachGame(series, fn, { map, mode, all } = {}) {
   for (const s of series) for (const g of s.g) {
     if (map && g.m !== map) continue;
     if (mode && g.mo !== mode) continue;
-    if (!g.a || g.a.length !== 3 || !g.b || g.b.length !== 3) continue;
+    if (!all && !drafted(g)) continue;
+    if (all && g.sa === g.sb) continue;
     fn(s, g, g.sa > g.sb ? 0 : g.sb > g.sa ? 1 : -1);
   }
 }
 
+// Agregados de un conjunto de series.
+//   games / tGames → partidas con draft (denominador de pick, ban y WR de brawlers)
+//   rGames         → todas las partidas con resultado (récord de equipos y mapas)
 export function aggregate(series, opt = {}) {
   const B = {}, Mp = {}, T = {}, C = {};
-  let games = 0, tGames = 0;
+  let games = 0, tGames = 0, rGames = 0;
   const bro = id => B[id] || (B[id] = { id, p: 0, w: 0, ban: 0, gban: 0, maps: {}, modes: {}, teams: {}, mates: {}, vs: {}, last: 0 });
-  const mp = (m, mo) => Mp[m] || (Mp[m] = { name: m, mode: mo, games: 0, tGames: 0, series: new Set(), br: {}, comps: {}, fp: [0, 0], side: [0, 0], last: 0, pickBy: [0, 0, 0] });
+  const mp = (m, mo) => Mp[m] || (Mp[m] = { name: m, mode: mo, games: 0, tGames: 0, rGames: 0, series: new Set(), br: {}, comps: {}, fp: [0, 0], side: [0, 0], last: 0, pickBy: [0, 0, 0], teams: {} });
   const tm = (s, side) => {
     if (!s.kn[side]) return null;
     const raw = side ? s.b : s.a, k = teamKey(raw);
-    return T[k] || (T[k] = { key: k, raw, series: 0, sw: 0, sl: 0, games: 0, gw: 0, maps: {}, modes: {}, br: {}, bans: {}, bannedVs: {}, gbans: {}, opp: {}, comps: {}, last: 0, mapPick: {}, t: 0, s: 0 });
+    return T[k] || (T[k] = { key: k, raw, series: 0, sw: 0, sl: 0, games: 0, gw: 0, dGames: 0, maps: {}, modes: {}, br: {}, bans: {}, bannedVs: {}, gbans: {}, opp: {}, comps: {}, last: 0, mapPick: {}, t: 0, s: 0 });
   };
   const seenSeries = new Set();
   eachGame(series, (s, g, win) => {
-    games++;
-    const tour = s.k === 't';
-    if (tour) tGames++;
-    const M = mp(g.m, g.mo); M.games++; if (tour) M.tGames++; M.series.add(s); if (s.t > M.last) M.last = s.t;
+    const tour = s.k === 't', d = drafted(g);
+    rGames++;
+    if (d) { games++; if (tour) tGames++; }
+    const M = mp(g.m, g.mo); M.rGames++; if (d) { M.games++; if (tour) M.tGames++; } M.series.add(s); if (s.t > M.last) M.last = s.t;
+    if (!M.mode && g.mo) M.mode = g.mo;
     if (win >= 0) M.side[win]++;
     if (g.fp && win >= 0) { M.fp[1]++; if (g.fp - 1 === win) M.fp[0]++; }
     if (tour && g.pk != null && g.pk >= 0) M.pickBy[g.pk]++;
@@ -72,13 +81,18 @@ export function aggregate(series, opt = {}) {
       });
     }
     [[g.a, g.ba, 0], [g.b, g.bb, 1]].forEach(([ids, bans, side]) => {
-      const won = win === side ? 1 : 0, t = teams[side], ck = compKey(ids);
+      const won = win === side ? 1 : 0, t = teams[side];
+      if (t) {
+        t.games++; t.gw += won; inc(t.maps, g.m, 1, won); inc(t.modes, g.mo, 1, won); inc(M.teams, t.key, 1, won);
+        if (tour && g.pk === side + 1) inc(t.mapPick, g.m, 1, won);
+      }
+      if (!d) return;
+      const ck = compKey(ids);
       inc(M.comps, ck, 1, won);
       const c = C[ck] || (C[ck] = { key: ck, ids: [...ids].sort((x, y) => x - y), p: 0, w: 0, maps: {}, teams: {} });
       c.p++; c.w += won; inc(c.maps, g.m, 1, won); if (t) inc(c.teams, t.key, 1, won);
       if (t) {
-        t.games++; t.gw += won; inc(t.maps, g.m, 1, won); inc(t.modes, g.mo, 1, won); inc(t.comps, ck, 1, won);
-        if (tour && g.pk === side + 1) inc(t.mapPick, g.m, 1, won);
+        t.dGames++; inc(t.comps, ck, 1, won);
         for (const id of bans || []) inc(t.bans, id, 1, 0);
         for (const id of (side ? g.ba : g.bb) || []) inc(t.bannedVs, id, 1, 0);
       }
@@ -92,9 +106,22 @@ export function aggregate(series, opt = {}) {
       }
       for (const id of bans || []) { bro(id).ban++; const e = M.br[id] || (M.br[id] = { p: 0, w: 0, b: 0 }); e.b++; }
     });
-  }, opt);
-  return { B, Mp, T, C, games, tGames, series: seenSeries.size };
+  }, { ...opt, all: true });
+  return { B, Mp, T, C, games, tGames, rGames, series: seenSeries.size };
 }
+
+// Parejas (sinergias) y enfrentamientos (counters) en un ámbito: cada par una sola vez.
+//   pairs[a-b] = [partidas juntos, victorias]; vs[a>b] = [partidas a contra b, victorias de a]
+export function duo(B, min = 3) {
+  const pairs = [], vs = [];
+  for (const b of Object.values(B)) {
+    for (const [o, e] of Object.entries(b.mates)) if (b.id < +o && e[0] >= min) pairs.push({ key: b.id + '-' + o, a: b.id, b: +o, n: e[0], w: e[1] });
+    for (const [o, e] of Object.entries(b.vs)) if (e[0] >= min) vs.push({ key: b.id + '>' + o, a: b.id, b: +o, n: e[0], w: e[1] });
+  }
+  return { pairs, vs };
+}
+// WR ajustado a la muestra: tira hacia el 50 % cuando hay pocas partidas (para ordenar sin que 3-0 gane a 40-20)
+export const adj = (w, n, k = 10) => (w + k / 2) / (n + k);
 
 export const wr = e => (e && e[0] ? e[1] / e[0] : 0);
 export const top = (o, n, min = 0) => Object.entries(o).filter(([, e]) => e[0] >= min).sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]).slice(0, n);

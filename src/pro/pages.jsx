@@ -1,7 +1,7 @@
 // Páginas de la parte competitiva: Overview, Teams, Head to Head, Brawlers, Maps, Bans, Compositions y Matches.
 import React, { useMemo, useState } from 'react';
 import { tr } from '../i18n.js';
-import { aggregate, teamKey, teamSeries, wr, top, modeLabel, MODES } from './data.js';
+import { aggregate, teamKey, teamSeries, wr, top, modeLabel, MODES, MODE_COLOR, duo, adj } from './data.js';
 import { Table, Card, Kpi, Team, teamOf, Logo, Br, BrName, Mode, MapThumb, WR, WL, Bar, Tag, Seg, Empty, pct, num, day, dayTime, ago } from './kit.jsx';
 
 const winsOf = s => [s.sa > s.sb, s.sb > s.sa];
@@ -159,7 +159,7 @@ export function TeamPage({ X, k }) {
           <Kpi label={tr('Última serie', 'Last series')} value={day(T.last)} />
         </div>
       </section>
-      <Seg value={tab} set={setTab} opts={[['maps', tr('Mapas', 'Maps')], ['br', 'Brawlers'], ['bans', 'Bans'], ['comps', tr('Composiciones', 'Compositions')], ['opp', tr('Rivales', 'Opponents')], ['matches', tr('Partidas', 'Matches')]]} />
+      <div className="tabs">{[['maps', tr('Mapas', 'Maps')], ['br', 'Brawlers'], ['bans', 'Bans'], ['comps', tr('Composiciones', 'Compositions')], ['opp', tr('Rivales', 'Opponents')], ['matches', tr('Partidas', 'Matches')]].map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}</div>
       {tab === 'maps' && <Card pad={false}><Table rows={Object.entries(T.maps).map(([m, e]) => ({ key: m, m, mode: A.Mp[m]?.mode, n: e[0], w: e[1], pk: T.mapPick[m] }))} sort="n" onRow={r => go('map', { map: r.m })} cols={[
         { k: 'm', label: tr('Mapa', 'Map'), v: r => r.m, r: r => <span className="mapc"><MapThumb db={db} m={r.m} size={22} /><b>{r.m}</b></span> },
         { k: 'mode', label: tr('Modo', 'Mode'), v: r => r.mode || '', r: r => <Mode m={r.mode} /> },
@@ -172,7 +172,7 @@ export function TeamPage({ X, k }) {
       {tab === 'br' && <Card pad={false}><Table rows={Object.entries(T.br).map(([id, e]) => ({ id: +id, n: e[0], w: e[1] }))} sort="n" onRow={r => go('brawler', { br: r.id })} cols={[
         { k: 'b', label: 'Brawler', v: r => nice(r.id), r: r => <BrName id={r.id} nice={nice} /> },
         { k: 'n', label: 'Picks', num: 1, v: r => r.n },
-        { k: 'pr', label: 'Pick rate', num: 1, v: r => r.n / T.games, r: r => <span className="pcell"><Bar v={r.n / T.games} max={0.6} />{pct(r.n / T.games)}</span> },
+        { k: 'pr', label: 'Pick rate', num: 1, v: r => r.n / Math.max(1, T.dGames), r: r => <span className="pcell"><Bar v={r.n / Math.max(1, T.dGames)} max={0.6} />{pct(r.n / Math.max(1, T.dGames))}</span> },
         { k: 'wl', label: 'W-L', num: 1, v: r => r.w, r: r => <WL w={r.w} n={r.n} /> },
         { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={4} /> },
         { k: 'maps', label: tr('Mapas', 'Maps'), r: r => <span className="muted">{brMaps(own, k, r.id)}</span> },
@@ -297,6 +297,9 @@ export function BrawlerPage({ X, id }) {
   const { db, A, list, nice, go } = X;
   const b = A.B[id];
   const [open, setOpen] = useState(null);
+  const [scope, setScope] = useState('');
+  const AS = useMemo(() => (!scope ? A : aggregate(list, scope.startsWith('mode:') ? { mode: scope.slice(5) } : { map: scope.slice(4) })), [A, list, scope]);
+  const sb = AS.B[id] || { teams: {}, mates: {}, vs: {}, p: 0, w: 0 };
   if (!b) return <Card title={nice(id)}><Empty>{tr('Sin partidas con estos filtros.', 'No games for these filters.')}</Empty></Card>;
   const modes = Object.entries(b.modes).sort((x, y) => y[1][0] - x[1][0]);
   const recent = list.filter(s => s.g.some(g => (g.a || []).includes(id) || (g.b || []).includes(id))).slice(0, 15);
@@ -312,6 +315,17 @@ export function BrawlerPage({ X, id }) {
           <Kpi label={tr('Bans globales', 'Global bans')} value={num(b.gban)} />
         </div>
       </section>
+      <div className="scopebar">
+        <span>{tr('Ámbito del análisis', 'Analysis scope')}</span>
+        <select value={scope} onChange={e => setScope(e.target.value)}>
+          <option value="">{tr('Todos los mapas', 'All maps')} ({b.p})</option>
+          {modes.map(([mo, e]) => <optgroup key={mo} label={modeLabel(mo)}>
+            <option value={'mode:' + mo}>{tr('Todo ', 'All ') + modeLabel(mo)} ({e[0]})</option>
+            {Object.entries(b.maps).filter(([m]) => A.Mp[m]?.mode === mo).sort((x, y) => y[1][0] - x[1][0]).map(([m, me]) => <option key={m} value={'map:' + m}>{m} ({me[0]})</option>)}
+          </optgroup>)}
+        </select>
+        {scope && <span className="muted">{tr('Equipos, compañeros y enfrentamientos solo en este ámbito', 'Teams, teammates and matchups in this scope only')} · <WL w={sb.w} n={sb.p} /> · <WR w={sb.w} n={sb.p} min={5} /></span>}
+      </div>
       <div className="cols2">
         <Card title={tr('Por modo y mapa', 'By mode and map')} pad={false}>
           <table className="grid"><thead><tr><th>{tr('Modo / mapa', 'Mode / map')}</th><th className="n">{tr('Partidas', 'Games')}</th><th className="n">W-L</th><th className="n">WR</th></tr></thead>
@@ -324,21 +338,21 @@ export function BrawlerPage({ X, id }) {
         </Card>
         <div className="stack">
           <Card title={tr('Equipos que lo juegan', 'Teams playing it')} pad={false}>
-            <Table index={false} rows={Object.entries(b.teams).map(([k, e]) => ({ key: k, k, n: e[0], w: e[1] }))} sort="n" limit={8} onRow={r => go('team', { team: r.k })} cols={[
+            <Table key={'t' + scope} index={false} rows={Object.entries(sb.teams).map(([k, e]) => ({ key: k, k, n: e[0], w: e[1] }))} sort="n" limit={8} onRow={r => go('team', { team: r.k })} cols={[
               { k: 't', label: tr('Equipo', 'Team'), v: r => teamOf(db, r.k).name, r: r => <Team db={db} raw={r.k} /> },
               { k: 'n', label: 'Picks', num: 1, v: r => r.n },
               { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={4} /> },
             ]} />
           </Card>
           <Card title={tr('Compañeros', 'Teammates')} pad={false}>
-            <Table index={false} rows={Object.entries(b.mates).map(([o, e]) => ({ id: +o, n: e[0], w: e[1] }))} sort="n" limit={8} cols={[
+            <Table key={'m' + scope} index={false} rows={Object.entries(sb.mates).map(([o, e]) => ({ id: +o, n: e[0], w: e[1] }))} sort="n" limit={8} cols={[
               { k: 'b', label: 'Brawler', v: r => nice(r.id), r: r => <BrName id={r.id} nice={nice} size={22} onClick={x => go('brawler', { br: x })} /> },
               { k: 'n', label: tr('Juntos', 'Together'), num: 1, v: r => r.n },
               { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={4} /> },
             ]} />
           </Card>
-          <Card title={tr('Enfrentamientos (mín. 5)', 'Matchups (min. 5)')} pad={false}>
-            <Table index={false} rows={Object.entries(b.vs).filter(([, e]) => e[0] >= 5).map(([o, e]) => ({ id: +o, n: e[0], w: e[1] }))} sort="wr" limit={8} cols={[
+          <Card title={tr('Enfrentamientos', 'Matchups') + (scope ? tr(' (mín. 3)', ' (min. 3)') : tr(' (mín. 5)', ' (min. 5)'))} pad={false}>
+            <Table key={'v' + scope} index={false} rows={Object.entries(sb.vs).filter(([, e]) => e[0] >= (scope ? 3 : 5)).map(([o, e]) => ({ id: +o, n: e[0], w: e[1] }))} sort="wr" limit={8} cols={[
               { k: 'b', label: tr('Contra', 'Against'), v: r => nice(r.id), r: r => <BrName id={r.id} nice={nice} size={22} onClick={x => go('brawler', { br: x })} /> },
               { k: 'n', label: tr('Partidas', 'Games'), num: 1, v: r => r.n },
               { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={5} /> },
@@ -351,70 +365,188 @@ export function BrawlerPage({ X, id }) {
   );
 }
 
-// ================= MAPS =================
+// ================= MAPS & MODES =================
+// Cada mapa y cada modo se analiza por separado: un counter o una pareja que funciona en Heist no tiene por qué
+// funcionar en Gem Grab. Todo lo de estas páginas sale solo de las partidas de ese mapa/modo.
 export function Maps({ X }) {
   const { db, A, go } = X;
   const [mode, setMode] = useState('');
   const rows = Object.values(A.Mp).filter(m => !mode || m.mode === mode);
+  const modes = Object.keys(MODES).slice(0, 6).map(k => {
+    const ms = Object.values(A.Mp).filter(m => m.mode === k);
+    const br = {}; for (const m of ms) for (const [id, e] of Object.entries(m.br)) br[id] = (br[id] || 0) + e.p + e.b;
+    return { k, maps: ms.length, games: ms.reduce((x, m) => x + m.rGames, 0), top: Object.entries(br).sort((x, y) => y[1] - x[1]).slice(0, 4).map(e => +e[0]) };
+  }).filter(m => m.games);
   return (
-    <Card title={tr('Mapas', 'Maps')} right={<ModeSel v={mode} set={setMode} />} pad={false}>
-      <Table rows={rows} sort="g" onRow={m => go('map', { map: m.name })} cols={[
-        { k: 'm', label: tr('Mapa', 'Map'), v: m => m.name, r: m => <span className="mapc"><MapThumb db={db} m={m.name} size={26} /><b>{m.name}</b></span> },
-        { k: 'mo', label: tr('Modo', 'Mode'), v: m => m.mode || '', r: m => <Mode m={m.mode} /> },
-        { k: 'g', label: tr('Partidas', 'Games'), num: 1, v: m => m.games },
-        { k: 's', label: 'Series', num: 1, v: m => m.series.size },
-        { k: 'tp', label: 'Top picks', r: m => <span className="icons">{Object.entries(m.br).sort((a, b) => b[1].p - a[1].p).slice(0, 5).map(([id]) => <Br key={id} id={+id} size={22} />)}</span> },
-        { k: 'tb', label: 'Top bans', r: m => <span className="icons">{Object.entries(m.br).filter(e => e[1].b).sort((a, b) => b[1].b - a[1].b).slice(0, 4).map(([id]) => <Br key={id} id={+id} size={22} dim />)}</span> },
-        { k: 'fp', label: tr('WR del first pick', 'First pick WR'), num: 1, v: m => (m.fp[1] >= 5 ? m.fp[0] / m.fp[1] : -1), r: m => <WR w={m.fp[0]} n={m.fp[1]} min={5} />, title: tr('Solo partidas de torneo con el first pick anotado', 'Tournament games with first pick recorded') },
-        { k: 'last', label: tr('Última', 'Last'), num: 1, v: m => m.last, r: m => <span className="muted">{day(m.last)}</span> },
-      ]} />
-    </Card>
+    <>
+      <div className="modecards">{modes.map(m => (
+        <button key={m.k} className="modecard" style={{ '--mc': MODE_COLOR[m.k] }} onClick={() => go('mode', { mode: m.k })}>
+          <span className="mct">{modeLabel(m.k)}</span>
+          <span className="mcn"><b>{num(m.games)}</b> {tr('partidas', 'games')} · {m.maps} {tr('mapas', 'maps')}</span>
+          <span className="icons">{m.top.map(id => <Br key={id} id={id} size={22} />)}</span>
+        </button>))}</div>
+      <Card title={tr('Mapas', 'Maps')} right={<ModeSel v={mode} set={setMode} />} pad={false}>
+        <Table rows={rows} sort="g" onRow={m => go('map', { map: m.name })} cols={[
+          { k: 'm', label: tr('Mapa', 'Map'), v: m => m.name, r: m => <span className="mapc"><MapThumb db={db} m={m.name} size={26} /><b>{m.name}</b></span> },
+          { k: 'mo', label: tr('Modo', 'Mode'), v: m => m.mode || '', r: m => <Mode m={m.mode} /> },
+          { k: 'g', label: tr('Partidas', 'Games'), num: 1, v: m => m.rGames, r: m => num(m.rGames), title: tr('Con resultado (con o sin draft)', 'With a result (with or without draft)') },
+          { k: 'd', label: 'Drafts', num: 1, v: m => m.games },
+          { k: 's', label: 'Series', num: 1, v: m => m.series.size },
+          { k: 'tp', label: 'Top picks', r: m => <span className="icons">{Object.entries(m.br).sort((a, b) => b[1].p - a[1].p).slice(0, 5).map(([id]) => <Br key={id} id={+id} size={22} />)}</span> },
+          { k: 'tb', label: 'Top bans', r: m => <span className="icons">{Object.entries(m.br).filter(e => e[1].b).sort((a, b) => b[1].b - a[1].b).slice(0, 4).map(([id]) => <Br key={id} id={+id} size={22} dim />)}</span> },
+          { k: 'fp', label: tr('WR del first pick', 'First pick WR'), num: 1, v: m => (m.fp[1] >= 5 ? m.fp[0] / m.fp[1] : -1), r: m => <WR w={m.fp[0]} n={m.fp[1]} min={5} />, title: tr('Solo partidas de torneo con el first pick anotado', 'Tournament games with first pick recorded') },
+          { k: 'last', label: tr('Última', 'Last'), num: 1, v: m => m.last, r: m => <span className="muted">{day(m.last)}</span> },
+        ]} />
+      </Card>
+    </>
+  );
+}
+
+// Diferencia frente al global (en puntos): verde si en este ámbito se elige/gana más que en general
+const Delta = ({ v, pts = true }) => (v == null || !isFinite(v) ? <span className="muted">—</span>
+  : <span className={'dlt ' + (v > 0.005 ? 'up' : v < -0.005 ? 'down' : 'flat')}>{v > 0 ? '+' : ''}{(v * 100).toFixed(1)}{pts ? '' : '%'}</span>);
+
+// Análisis completo de un ámbito (un mapa o un modo)
+function ScopeView({ X, A, scope, ser, kind }) {
+  const { db, nice, go } = X;
+  const G = Math.max(1, A.games), TG = Math.max(1, A.tGames), GG = Math.max(1, X.A.games);
+  const [tab, setTab] = useState('pri');
+  const [focus, setFocus] = useState(0);
+  const [minN, setMinN] = useState(3);
+  const D = useMemo(() => duo(A.B, 1), [A]);
+  const brs = Object.values(A.B).filter(b => b.p || b.ban);
+  const pri = brs.map(b => {
+    const g = X.A.B[b.id];
+    return { id: b.id, p: b.p, w: b.w, ban: b.ban, pres: (b.p + b.ban) / G, pr: b.p / G, br: b.ban / TG,
+      dPr: g ? b.p / G - g.p / GG : null, dWr: g && b.p >= 5 && g.p >= 10 ? b.w / b.p - g.w / g.p : null, teams: Object.keys(b.teams).length };
+  });
+  const vs = D.vs.filter(r => r.n >= minN && (!focus || r.a === focus || r.b === focus)).map(r => (focus && r.b === focus ? { ...r, a: r.b, b: r.a, w: r.n - r.w, key: r.b + '>' + r.a } : r))
+    .filter(r => focus || 2 * r.w > r.n || (2 * r.w === r.n && r.a < r.b)).map(r => ({ ...r, s: adj(r.w, r.n) }));
+  const pairs = D.pairs.filter(r => r.n >= minN && (!focus || r.a === focus || r.b === focus)).map(r => ({ ...r, s: adj(r.w, r.n) }));
+  const teams = Object.values(A.T).filter(t => t.games);
+  const comps = Object.values(A.C).filter(c => c.p >= 2);
+  const focusSel = <select value={focus} onChange={e => setFocus(+e.target.value)}><option value={0}>{tr('Todos los brawlers', 'All brawlers')}</option>{[...brs].sort((x, y) => y.p - x.p).filter(b => b.p).map(b => <option key={b.id} value={b.id}>{nice(b.id)} ({b.p})</option>)}</select>;
+  const minSel = <Seg value={minN} set={setMinN} opts={[[2, 'Min 2'], [3, 'Min 3'], [5, 'Min 5'], [10, 'Min 10']]} />;
+  const TABS = [['pri', tr('Prioridad', 'Priority')], ['vs', tr('Counters', 'Counters')], ['syn', tr('Sinergias', 'Synergies')], ['teams', tr('Equipos', 'Teams')], ['comps', tr('Composiciones', 'Compositions')], ['ser', 'Series']];
+  return (
+    <>
+      <div className="tabs">{TABS.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}</div>
+      {tab === 'pri' && <Card title={tr('Prioridad de brawlers en ', 'Brawler priority on ') + scope} pad={false}>
+        <p className="note">{tr('Δ = diferencia en puntos frente a todos los mapas con los mismos filtros. Muestra lo que es propio de este ' + (kind === 'mode' ? 'modo' : 'mapa') + '.', 'Δ = difference in points versus all maps with the same filters. It shows what is specific to this ' + (kind === 'mode' ? 'mode' : 'map') + '.')}</p>
+        <Table rows={pri} sort="pres" onRow={r => go('brawler', { br: r.id })} cols={[
+          { k: 'b', label: 'Brawler', v: r => nice(r.id), r: r => <BrName id={r.id} nice={nice} /> },
+          { k: 'pres', label: tr('Presencia', 'Presence'), num: 1, v: r => r.pres, r: r => <span className="pcell"><Bar v={r.pres} max={0.8} />{pct(r.pres)}</span> },
+          { k: 'p', label: 'Picks', num: 1, v: r => r.p },
+          { k: 'pr', label: 'Pick rate', num: 1, v: r => r.pr, r: r => pct(r.pr) },
+          { k: 'dpr', label: 'Δ pick', num: 1, v: r => r.dPr ?? -9, r: r => <Delta v={r.dPr} />, title: tr('Pick rate aquí menos pick rate global', 'Pick rate here minus overall pick rate') },
+          { k: 'wr', label: 'WR', num: 1, v: r => (r.p >= 5 ? r.w / r.p : -1), r: r => <WR w={r.w} n={r.p} min={5} /> },
+          { k: 'dwr', label: 'Δ WR', num: 1, v: r => r.dWr ?? -9, r: r => <Delta v={r.dWr} />, title: tr('WR aquí menos WR global (mín. 5 partidas aquí)', 'WR here minus overall WR (min. 5 games here)') },
+          { k: 'bn', label: 'Bans', num: 1, v: r => r.ban },
+          { k: 'brt', label: 'Ban rate', num: 1, v: r => r.br, r: r => <span className="pcell"><Bar v={r.br} max={0.5} color="var(--down)" />{pct(r.br)}</span> },
+          { k: 'tm', label: tr('Equipos', 'Teams'), num: 1, v: r => r.teams },
+        ]} />
+      </Card>}
+      {tab === 'vs' && <Card title={tr('Counters en ', 'Counters on ') + scope} right={<>{focusSel}{minSel}</>} pad={false}>
+        <p className="note">{tr('Partidas de un brawler contra otro, solo en este ámbito. Sin brawler elegido se muestra cada cruce una vez, desde el lado que gana. "Ajustado" tira hacia el 50 % cuando hay pocas partidas para ordenar con justicia.', 'Games of one brawler against another, only in this scope. With no brawler selected each matchup is shown once, from the winning side. "Adjusted" pulls towards 50% with few games so the ranking is fair.')}</p>
+        <Table rows={vs} sort="s" limit={60} cols={[
+          { k: 'a', label: 'Brawler', v: r => nice(r.a), r: r => <BrName id={r.a} nice={nice} size={22} onClick={x => setFocus(x)} /> },
+          { k: 'b', label: tr('Contra', 'Against'), v: r => nice(r.b), r: r => <BrName id={r.b} nice={nice} size={22} onClick={x => setFocus(x)} /> },
+          { k: 'n', label: tr('Partidas', 'Games'), num: 1, v: r => r.n },
+          { k: 'wl', label: 'W-L', num: 1, v: r => r.w, r: r => <WL w={r.w} n={r.n} /> },
+          { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={5} /> },
+          { k: 's', label: tr('Ajustado', 'Adjusted'), num: 1, v: r => r.s, r: r => <span className="pcell"><Bar v={r.s - 0.3} max={0.4} color={r.s >= 0.5 ? 'var(--up)' : 'var(--down)'} />{pct(r.s)}</span> },
+        ]} />
+      </Card>}
+      {tab === 'syn' && <Card title={tr('Sinergias en ', 'Synergies on ') + scope} right={<>{focusSel}{minSel}</>} pad={false}>
+        <Table rows={pairs} sort="s" limit={60} cols={[
+          { k: 'p', label: tr('Pareja', 'Pair'), v: r => nice(r.a) + nice(r.b), r: r => <span className="duo"><BrName id={r.a} nice={nice} size={22} onClick={x => setFocus(x)} /><i>+</i><BrName id={r.b} nice={nice} size={22} onClick={x => setFocus(x)} /></span> },
+          { k: 'n', label: tr('Juntos', 'Together'), num: 1, v: r => r.n },
+          { k: 'pr', label: tr('% partidas', '% games'), num: 1, v: r => r.n / (2 * G), r: r => pct(r.n / (2 * G)), title: tr('Lados (2 por partida) que llevan la pareja', 'Sides (2 per game) that run the pair') },
+          { k: 'wl', label: 'W-L', num: 1, v: r => r.w, r: r => <WL w={r.w} n={r.n} /> },
+          { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={5} /> },
+          { k: 's', label: tr('Ajustado', 'Adjusted'), num: 1, v: r => r.s, r: r => <span className="pcell"><Bar v={r.s - 0.3} max={0.4} color={r.s >= 0.5 ? 'var(--up)' : 'var(--down)'} />{pct(r.s)}</span> },
+        ]} />
+      </Card>}
+      {tab === 'teams' && <Card title={tr('Equipos en ', 'Teams on ') + scope} pad={false}>
+        <Table rows={teams} sort="g" onRow={t => go('team', { team: t.key })} cols={[
+          { k: 't', label: tr('Equipo', 'Team'), v: t => teamOf(db, t.raw).name, r: t => <Team db={db} raw={t.raw} /> },
+          { k: 'g', label: tr('Partidas', 'Games'), num: 1, v: t => t.games },
+          { k: 'wl', label: 'W-L', num: 1, v: t => t.gw, r: t => <WL w={t.gw} n={t.games} /> },
+          { k: 'wr', label: 'WR', num: 1, v: t => (t.games >= 3 ? t.gw / t.games : -1), r: t => <WR w={t.gw} n={t.games} min={5} /> },
+          { k: 'pk', label: tr('Lo eligen', 'Picked it'), num: 1, v: t => Object.values(t.mapPick).reduce((x, e) => x + e[0], 0), title: tr('Veces que eligieron este mapa en el veto', 'Times they picked this map in the veto') },
+          { k: 'br', label: tr('Sus picks aquí', 'Their picks here'), r: t => <span className="icons">{top(t.br, 5).map(([id, e]) => <Br key={id} id={+id} size={22} title={`${nice(+id)} ${e[0]}`} />)}</span> },
+          { k: 'bn', label: tr('Banean aquí', 'Ban here'), r: t => <span className="icons">{top(t.bans, 3).map(([id]) => <Br key={id} id={+id} size={22} dim title={nice(+id)} />)}</span> },
+          { k: 'last', label: tr('Última', 'Last'), num: 1, v: t => t.last, r: t => <span className="muted">{day(t.last)}</span> },
+        ]} />
+      </Card>}
+      {tab === 'comps' && <Card title={tr('Composiciones en ', 'Compositions on ') + scope + tr(' (mín. 2)', ' (min. 2)')} pad={false}>
+        <Table rows={comps} sort="n" limit={60} cols={[
+          { k: 'c', label: tr('Composición', 'Composition'), v: c => c.ids.map(nice).join(' '), r: c => <span className="icons">{c.ids.map(id => <Br key={id} id={id} size={24} title={nice(id)} />)}<span className="cn">{c.ids.map(nice).join(' · ')}</span></span> },
+          { k: 'n', label: tr('Partidas', 'Games'), num: 1, v: c => c.p },
+          { k: 'wl', label: 'W-L', num: 1, v: c => c.w, r: c => <WL w={c.w} n={c.p} /> },
+          { k: 'wr', label: 'WR', num: 1, v: c => c.w / c.p, r: c => <WR w={c.w} n={c.p} min={3} /> },
+          { k: 'teams', label: tr('Equipos', 'Teams'), r: c => <span className="tlist">{top(c.teams, 4).map(([k]) => <Logo key={k} t={teamOf(db, k)} size={18} />)}</span> },
+        ]} />
+      </Card>}
+      {tab === 'ser' && ser}
+    </>
   );
 }
 
 export function MapPage({ X, m }) {
-  const { db, list, nice, go } = X;
+  const { db, list } = X;
   const A = useMemo(() => aggregate(list, { map: m }), [list, m]);
   const M = A.Mp[m];
   if (!M) return <Card title={m}><Empty>{tr('Sin partidas en este mapa con estos filtros.', 'No games on this map for these filters.')}</Empty></Card>;
-  const G = M.games, TG = Math.max(1, M.tGames);
-  const rows = Object.entries(M.br).map(([id, e]) => ({ id: +id, ...e }));
-  const comps = Object.entries(M.comps).filter(([, e]) => e[0] >= 2).map(([c, e]) => ({ key: c, ids: c.split('-').map(Number), n: e[0], w: e[1] }));
-  const ser = list.filter(s => s.g.some(g => g.m === m)).slice(0, 15);
+  const ser = list.filter(s => s.g.some(g => g.m === m)).slice(0, 25);
+  const side = M.side[0] + M.side[1];
   return (
     <>
-      <section className="phead">
+      <section className="phead modeband" style={{ '--mc': MODE_COLOR[M.mode] }}>
         <MapThumb db={db} m={m} size={64} />
-        <div className="pinfo"><h1>{m}</h1><div className="meta"><Mode m={M.mode} /></div></div>
+        <div className="pinfo"><h1>{m}</h1><div className="meta"><button className="lnk" onClick={() => X.go('mode', { mode: M.mode })}><Mode m={M.mode} /></button><span className="muted">{tr('Última partida', 'Last game')} {day(M.last)}</span></div></div>
         <div className="kpis mini">
-          <Kpi label={tr('Partidas', 'Games')} value={num(G)} sub={`${num(M.tGames)} ${tr('de torneo', 'tournament')}`} />
-          <Kpi label="Series" value={num(M.series.size)} />
+          <Kpi label={tr('Partidas', 'Games')} value={num(M.rGames)} sub={`${num(M.games)} ${tr('con draft', 'drafted')} · ${num(M.tGames)} ${tr('torneo', 'tourn.')}`} />
+          <Kpi label={tr('Equipos', 'Teams')} value={num(Object.keys(M.teams).length)} sub={`${num(M.series.size)} series`} />
           <Kpi label={tr('WR del first pick', 'First pick WR')} value={M.fp[1] ? pct(M.fp[0] / M.fp[1]) : '—'} sub={`${M.fp[1]} ${tr('partidas', 'games')}`} />
-          <Kpi label={tr('Elegido en veto', 'Veto picks')} value={`${M.pickBy[1] + M.pickBy[2]}`} sub={`${M.pickBy[0]} ${tr('como decisivo', 'as decider')}`} />
+          <Kpi label={tr('Veto', 'Veto')} value={`${M.pickBy[1] + M.pickBy[2]} / ${M.pickBy[0]}`} sub={tr('elegido / decisivo', 'picked / decider')} />
+          {!!side && <Kpi label={tr('Lado izquierdo', 'Left side')} value={pct(M.side[0] / side)} sub={tr('WR del equipo 1', 'Team 1 WR')} />}
         </div>
       </section>
-      <div className="cols2w">
-        <Card title={tr('Prioridad de brawlers', 'Brawler priority')} pad={false}>
-          <Table rows={rows} sort="pres" onRow={r => go('brawler', { br: r.id })} cols={[
-            { k: 'b', label: 'Brawler', v: r => nice(r.id), r: r => <BrName id={r.id} nice={nice} /> },
-            { k: 'pres', label: tr('Presencia', 'Presence'), num: 1, v: r => (r.p + r.b) / G, r: r => <span className="pcell"><Bar v={(r.p + r.b) / G} max={0.8} />{pct((r.p + r.b) / G)}</span> },
-            { k: 'p', label: 'Picks', num: 1, v: r => r.p },
-            { k: 'pr', label: 'Pick rate', num: 1, v: r => r.p / G, r: r => pct(r.p / G) },
-            { k: 'wr', label: 'WR', num: 1, v: r => (r.p >= 5 ? r.w / r.p : -1), r: r => <WR w={r.w} n={r.p} min={5} /> },
-            { k: 'bn', label: 'Bans', num: 1, v: r => r.b },
-            { k: 'brt', label: 'Ban rate', num: 1, v: r => r.b / TG, r: r => pct(r.b / TG) },
-          ]} />
-        </Card>
-        <Card title={tr('Composiciones (mín. 2)', 'Compositions (min. 2)')} pad={false}>
-          <Table rows={comps} sort="n" cols={[
-            { k: 'c', label: tr('Composición', 'Composition'), r: r => <span className="icons">{r.ids.map(id => <Br key={id} id={id} size={24} title={nice(id)} />)}</span> },
-            { k: 'n', label: tr('Partidas', 'Games'), num: 1, v: r => r.n },
-            { k: 'wl', label: 'W-L', num: 1, v: r => r.w, r: r => <WL w={r.w} n={r.n} /> },
-            { k: 'wr', label: 'WR', num: 1, v: r => r.w / r.n, r: r => <WR w={r.w} n={r.n} min={3} /> },
-          ]} />
-        </Card>
-      </div>
-      <SeriesList X={X} rows={ser} title={tr('Últimas series en ' + m, 'Latest series on ' + m)} onlyMap={m} />
+      <ScopeView X={X} A={A} scope={m} kind="map" ser={<SeriesList X={X} rows={ser} title={tr('Últimas series en ' + m, 'Latest series on ' + m)} onlyMap={m} />} />
+    </>
+  );
+}
+
+export function ModePage({ X, mode }) {
+  const { db, list, go } = X;
+  const A = useMemo(() => aggregate(list, { mode }), [list, mode]);
+  const maps = Object.values(A.Mp);
+  if (!maps.length) return <Card title={modeLabel(mode)}><Empty>{tr('Sin partidas en este modo con estos filtros.', 'No games in this mode for these filters.')}</Empty></Card>;
+  const rG = maps.reduce((x, m) => x + m.rGames, 0);
+  const fp = maps.reduce((x, m) => [x[0] + m.fp[0], x[1] + m.fp[1]], [0, 0]);
+  const ser = list.filter(s => s.g.some(g => g.mo === mode)).slice(0, 25);
+  return (
+    <>
+      <section className="phead modeband" style={{ '--mc': MODE_COLOR[mode] }}>
+        <span className="modeicon" style={{ background: MODE_COLOR[mode] }}>{modeLabel(mode).split(' ').map(w => w[0]).join('')}</span>
+        <div className="pinfo"><h1>{modeLabel(mode)}</h1><div className="meta">{maps.length} {tr('mapas', 'maps')}</div></div>
+        <div className="kpis mini">
+          <Kpi label={tr('Partidas', 'Games')} value={num(rG)} sub={`${num(A.games)} ${tr('con draft', 'drafted')}`} />
+          <Kpi label={tr('Equipos', 'Teams')} value={num(Object.keys(A.T).length)} sub={`${num(A.series)} series`} />
+          <Kpi label={tr('WR del first pick', 'First pick WR')} value={fp[1] ? pct(fp[0] / fp[1]) : '—'} sub={`${fp[1]} ${tr('partidas', 'games')}`} />
+        </div>
+      </section>
+      <Card title={tr('Mapas del modo', 'Maps in this mode')} pad={false}>
+        <Table rows={maps} sort="g" onRow={m => go('map', { map: m.name })} cols={[
+          { k: 'm', label: tr('Mapa', 'Map'), v: m => m.name, r: m => <span className="mapc"><MapThumb db={db} m={m.name} size={24} /><b>{m.name}</b></span> },
+          { k: 'g', label: tr('Partidas', 'Games'), num: 1, v: m => m.rGames },
+          { k: 'tp', label: 'Top picks', r: m => <span className="icons">{Object.entries(m.br).sort((a, b) => b[1].p - a[1].p).slice(0, 6).map(([id]) => <Br key={id} id={+id} size={22} />)}</span> },
+          { k: 'tb', label: 'Top bans', r: m => <span className="icons">{Object.entries(m.br).filter(e => e[1].b).sort((a, b) => b[1].b - a[1].b).slice(0, 4).map(([id]) => <Br key={id} id={+id} size={22} dim />)}</span> },
+          { k: 'fp', label: tr('WR del first pick', 'First pick WR'), num: 1, v: m => (m.fp[1] >= 5 ? m.fp[0] / m.fp[1] : -1), r: m => <WR w={m.fp[0]} n={m.fp[1]} min={5} /> },
+        ]} />
+      </Card>
+      <ScopeView X={X} A={A} scope={modeLabel(mode)} kind="mode" ser={<SeriesList X={X} rows={ser} title={tr('Últimas series de ' + modeLabel(mode), 'Latest ' + modeLabel(mode) + ' series')} />} />
     </>
   );
 }
