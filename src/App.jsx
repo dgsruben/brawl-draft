@@ -143,6 +143,7 @@ export default function App() {
       <Shell>{header}
         <MapBanner info={mapInfo} name={S.map} st={st} />
         {M && <MapComps M={M} nice={nice} names={names} />}
+        {st?.fmEval && <p className="sub center">Modelo de draft entrenado con partidas Masters/Pro y examinado con {st.fmEval.test.toLocaleString('es-ES')} partidas nuevas que no había visto: acierta el {(st.fmEval.acc * 100).toFixed(1)} % (solo con la fuerza de cada brawler, {(st.fmEval.baseAcc * 100).toFixed(1)} %).</p>}
         <div className="two">
           <section className="panel">
             <div className="seg top"><span className="lbl">¿Quién tiene first pick?</span>
@@ -212,7 +213,7 @@ export default function App() {
     const p = M.parts(A, B), tot = M.teamV(A, B);
     recTitle = 'Resumen del draft'; recSub = 'Victoria estimada de vuestra compo contra la suya, con datos de Ranked Masters/Pro de este mapa.';
     recs = <><p className="big" style={{ color: tot >= 0 ? 'var(--grn)' : 'var(--red)' }}>≈{(50 + tot).toFixed(1)}%</p>
-      <p className="why">Fuerza en el mapa {sgn(p.ind)} · enfrentamientos {sgn(p.vs)} · sinergias {sgn(p.syn)} · tipo de compo {sgn(p.arch)} · líneas {sgn(p.lane)}</p></>;
+      <p className="why">Fuerza en el mapa {sgn(p.ind)} · enfrentamientos {sgn(p.vs)} · sinergias {sgn(p.syn)} · tipo de compo {sgn(p.arch)}{M.hasFM ? ' · modelo entrenado ' + sgn(p.fm) : ''}</p>{st?.fmEval && <p className="sub">Ojo: en Ranked el draft decide una parte pequeña de la partida. Probado con {st.fmEval.test.toLocaleString('es-ES')} partidas nuevas, el modelo acierta el {(st.fmEval.acc * 100).toFixed(1)} % (solo con la fuerza de cada brawler, {(st.fmEval.baseAcc * 100).toFixed(1)} %).</p>}</>;
   }
 
   const slots = (t, list, lanes) => {
@@ -299,7 +300,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open, enemy }) {
         </div>
         {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
           <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">≈{e.est.toFixed(1)}% = 50 + (vuestra compo − la suya en: fuerza en el mapa {sgn(e.ind)}, enfrentamientos {sgn(e.vs)}, sinergias {sgn(e.syn)}, tipo de compo {sgn(e.arch)}, líneas {sgn(e.lane)}){Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} (con la compo final simulada)</div>
+          <div className="sub">≈{e.est.toFixed(1)}% = 50 + (vuestra compo − la suya, con pesos aprendidos de partidas reales: fuerza en el mapa {sgn(e.ind)}, enfrentamientos {sgn(e.vs)}, sinergias {sgn(e.syn)}, tipo de compo {sgn(e.arch)}{M.hasFM ? <>, modelo entrenado (counters y sinergias) {sgn(e.fm)}</> : null}){Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} (con la compo final simulada)</div>
         </details>}
       </div>
       <div className="act"><div className="sc">≈{e.est.toFixed(1)}%</div><button onClick={() => onPick(e.id)}>{btn}</button></div>

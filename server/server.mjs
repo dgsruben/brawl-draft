@@ -13,6 +13,7 @@ import os from 'node:os';
 import { exec } from 'node:child_process';
 import zlib from 'node:zlib';
 import { role, setClasses } from '../src/roles.js';
+import { trainFM, validate } from './fm.mjs';
 
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
@@ -400,6 +401,17 @@ function computeStats() {
   const round = o => { for (const k in o) o[k][0] = Math.round(o[k][0] * 100) / 100; };
   for (const mp of Object.values(s.maps)) { prune(mp.syn, 8); prune(mp.vs, 8); prune(mp.arch, 5); round(mp.arch); }
   for (const am of Object.values(s.archMode)) { prune(am, 5); round(am); }
+  // Modelo de draft entrenado con las partidas (counters y sinergias aprendidos) + su examen con las partidas más nuevas
+  if (COLLECT) {
+    const G = battles.filter(g => !T.ok || (g.r != null && g.r >= T.masters));
+    if (G.length > 2000) {
+      const opt = { k: 4, epochs: 12, mode: false, l2: { e: 5e-3 } };
+      const ev = validate(G, { fm: opt, base: { k: 0, mapBias: false, epochs: 12 } });
+      s.fm = trainFM(G, opt);
+      s.fmEval = { acc: ev.fm.acc, logloss: ev.fm.logloss, baseAcc: ev.base.acc, test: ev.fm.test, at: Date.now() };
+      console.log('[modelo] examen con ' + ev.fm.test + ' partidas nuevas: ' + (ev.fm.acc * 100).toFixed(1) + ' % de aciertos (solo fuerza global ' + (ev.base.acc * 100).toFixed(1) + ' %)');
+    }
+  }
   s.tourney = tourneyStats();
   s.rank = { ok: T.ok, masters: T.masters, pro: T.pro, max: T.max };
   statsCache.set('s', s);
@@ -461,7 +473,7 @@ const server = http.createServer(async (req, res) => {
     const m = s.maps[name] || { name, mode: (tourney.sets.find(x => x.map === name) || {}).mode || '', n: 0, nPro: 0, b: {}, bPro: {} };
     return send(res, 200, {
       map: name, mode: m.mode, games: m.n, gamesPro: m.nPro, b: m.b, bPro: m.bPro, modeB: s.modes[m.mode] || {}, globalB: s.global, vs: s.vs, syn: s.syn,
-      rank: s.rank, classes, total: s.games, synM: m.syn || {}, vsM: m.vs || {}, arch: m.arch || {}, archMode: (s.archMode || {})[m.mode] || {}, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null, slot: s.tourney.slot || {}, slotMaps: s.tourney.slotMaps || 0,
+      rank: s.rank, classes, fm: s.fm || null, fmEval: s.fmEval || null, total: s.games, synM: m.syn || {}, vsM: m.vs || {}, arch: m.arch || {}, archMode: (s.archMode || {})[m.mode] || {}, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null, slot: s.tourney.slot || {}, slotMaps: s.tourney.slotMaps || 0,
       tinfo: { halfLife: s.tourney.halfLife, sets: s.tourney.sets, pages: s.tourney.pages, days: s.tourney.days, fetched: s.tourney.fetched },
     });
   }

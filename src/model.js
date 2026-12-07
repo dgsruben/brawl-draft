@@ -4,6 +4,7 @@
 // Puntos = puntos de winrate (+3 ≈ 53 %). Con pocos datos, cada media se acerca a la del nivel de arriba
 // (mapa → modo → global) para que un brawler con 5 partidas no salga primero por suerte.
 import { role, CLS } from './roles.js';
+import { fmLogit } from '../server/fm.mjs';
 
 const K_MAP = 150, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_MAPPAIR = 40, K_ARCH = 300, K_T = 12, CAP = 6;
 const clamp = v => Math.max(-CAP, Math.min(CAP, v));
@@ -138,14 +139,38 @@ export function makeModel(st, names, nice) {
   const I = id => M.ranked(id) + M.tour(id).pts;
   const mean = (a, f) => (a.length ? a.reduce((s, x) => s + f(x), 0) / a.length : 0);
   const synSum = F => { let s = 0; for (let i = 0; i < F.length; i++) for (let j = i + 1; j < F.length; j++) s += M.synergy(F[i], F[j]); return s / 3; };
+  // Pesos APRENDIDOS de partidas reales (no puestos a mano): estadísticas con el 70 % más antiguo de partidas
+  // Masters/Pro, pesos ajustados con el 15 % siguiente y examen con el 15 % más nuevo (21.193 partidas nunca vistas).
+  // Resultado del examen: solo fuerza 55,5 % de aciertos; esta combinación 56,0 % y mejor calibrada.
+  // Las líneas por clase no mejoraban nada (peso 0): se usan solo para repartir líneas, no para puntuar.
+  const FMM = st.fm && st.fm.ids ? st.fm : null;
+  const W = FMM ? { ind: 0.38, vs: 0.14, syn: 0.03, arch: 0.25, fm: 0.40 } : { ind: 0.85, vs: 0.42, syn: 0.23, arch: 0.37, fm: 0 };
+  M.W = W; M.hasFM = !!FMM;
+  const fmIx = FMM ? new Map(FMM.ids.map((x, i) => [x, i])) : null;
+  // Enfrentamiento a contra b según el modelo entrenado (puntos de WR de equipo); funciona aunque haya pocas partidas de esa pareja
+  M.fmPair = (a, b) => {
+    if (!FMM) return 0;
+    const i = fmIx.get(a), j = fmIx.get(b); if (i == null || j == null) return 0;
+    let v = 0; for (let f = 0; f < FMM.k; f++) v += FMM.P[i][f] * FMM.Q[j][f] - FMM.P[j][f] * FMM.Q[i][f];
+    return v * 25;
+  };
+  M.fmSyn = (a, b) => {
+    if (!FMM) return 0;
+    const i = fmIx.get(a), j = fmIx.get(b); if (i == null || j == null) return 0;
+    let v = 0; for (let f = 0; f < FMM.k; f++) v += FMM.S[i][f] * FMM.S[j][f];
+    return v * 25;
+  };
+  // Lo que un brawler a le hace a b en el % de victoria del equipo, con los pesos aprendidos
+  M.duel = (a, b) => W.vs * M.counter(a, b) / 3 + W.fm * M.fmPair(a, b);
   M.parts = (F, E) => {
     let vs = 0; for (const x of F) for (const y of E) vs += M.counter(x, y);
     return {
-      ind: mean(F, I) - mean(E, I), vs: vs / 3, syn: synSum(F) - synSum(E),
-      arch: archPartial(F) - archPartial(E), lane: lanePen(F) - lanePen(E),
+      ind: W.ind * (mean(F, I) - mean(E, I)), vs: W.vs * vs / 3, syn: W.syn * (synSum(F) - synSum(E)),
+      arch: W.arch * (archPartial(F) - archPartial(E)), fm: FMM ? W.fm * 25 * fmLogit(FMM, F, E, st.map, st.mode) : 0,
+      lane: lanePen(F) - lanePen(E), // solo informativo
     };
   };
-  M.teamV = (F, E) => { const p = M.parts(F, E); return p.ind + p.vs + p.syn + p.arch + p.lane; };
+  M.teamV = (F, E) => { const p = M.parts(F, E); return p.ind + p.vs + p.syn + p.arch + p.fm; };
 
   // Simula el resto del draft en su orden (1-2-2-1): en cada turno ese equipo coge lo que más sube SU compo
   // contra la del otro. Así una elección se juzga por la compo final y por la respuesta del rival, no sola.
@@ -161,7 +186,7 @@ export function makeModel(st, names, nice) {
       let best = null;
       // candidatos: los más fuertes del mapa + los que mejor castigan al otro equipo ahora mismo
       const cands = new Set(short);
-      for (const z of [...pool].sort((a, b) => E.reduce((s, y) => s + M.counter(b, y), 0) - E.reduce((s, y) => s + M.counter(a, y), 0)).slice(0, 6)) cands.add(z);
+      for (const z of [...pool].sort((a, b) => E.reduce((s, y) => s + M.duel(b, y), 0) - E.reduce((s, y) => s + M.duel(a, y), 0)).slice(0, 8)) cands.add(z);
       for (const z of cands) {
         if (picked.has(z)) continue;
         const v = M.teamV([...F, z], E);
@@ -184,13 +209,13 @@ export function makeModel(st, names, nice) {
     const sim = rollout(order, at + mine.length, [...X, ...mine], Y, pool);
     const F = sim.A, E = sim.B, p = M.parts(F, E);
     const pos = M.pos(c, at);
-    const s = p.ind + p.vs + p.syn + p.arch + p.lane + pos;
+    const s = p.ind + p.vs + p.syn + p.arch + p.fm + pos;
     // lo que aporta c ahora mismo contra lo que ya hay (para la explicación)
     const reasons = [];
-    for (const y of Y) { const v = M.counter(c, y); if (Math.abs(v) >= 1) reasons.push({ k: v > 0 ? 'gana' : 'pierde', v, id: y }); }
+    for (const y of Y) { const v = M.duel(c, y); if (Math.abs(v) >= 0.4) reasons.push({ k: v > 0 ? 'gana' : 'pierde', v, id: y }); }
     for (const x of X) { const v = M.synergy(c, x); if (v >= 1) reasons.push({ k: 'syn', v, id: x }); }
     // respuesta del rival en la simulación: qué brawler suyo hace más daño a nuestra compo
-    const theirs = sim.steps.filter(t => t.side === 'B').map(t => ({ id: t.id, hits: F.map(x => ({ id: x, v: M.counter(t.id, x) })).filter(h => h.v >= 1).sort((a, b) => b.v - a.v) }));
+    const theirs = sim.steps.filter(t => t.side === 'B').map(t => ({ id: t.id, hits: F.map(x => ({ id: x, v: M.duel(t.id, x) })).filter(h => h.v >= 0.4).sort((a, b) => b.v - a.v) }));
     const threats = theirs.filter(t => t.hits.length).sort((a, b) => b.hits.reduce((s, h) => s + h.v, 0) - a.hits.reduce((s, h) => s + h.v, 0));
     const n = M.n(c);
     return {
@@ -232,8 +257,9 @@ export function makeModel(st, names, nice) {
       if (ex) L.push({ t: 'Ejemplo pro', s: `${ex.team} lo jugó con ${ex.mates.map(nice).join(' y ')} contra ${ex.rival} en ${ex.map} (${ex.tour}, ${new Date(ex.date).toLocaleDateString('es-ES')}): ${ex.score}` });
     }
     for (const y of e.Y) {
-      const r = M.vsRaw(id, y); const v = M.counter(id, y);
-      if (r && r.n >= 20 && Math.abs(v) >= 0.8) L.push({ t: v > 0 ? 'Le gana' : 'Le cuesta', s: `contra ${nice(y)}: ${P(r.wr)} en ${N(r.n)} partidas (${v > 0 ? '+' : ''}${v.toFixed(1)} sobre lo esperado)`, v });
+      // dato directo de la pareja (si hay partidas) + lo que dice el modelo entrenado, que también ve counters con pocas partidas
+      const r = M.vsRaw(id, y), v = M.duel(id, y), fmv = M.fmPair(id, y);
+      if (Math.abs(v) >= 0.3) L.push({ t: v > 0 ? 'Le gana' : 'Le cuesta', s: `contra ${nice(y)}: ` + (r && r.n >= 20 ? `${P(r.wr)} en ${N(r.n)} partidas${r.map ? ' en este mapa' : ''}` : 'pocas partidas directas') + (M.hasFM ? ` · el modelo entrenado le da ${fmv >= 0 ? '+' : ''}${fmv.toFixed(1)} puntos` : '') + ` (aporta ${v >= 0 ? '+' : ''}${v.toFixed(1)} al % del equipo)`, v });
     }
     for (const x of e.X) {
       const r = M.synRaw(id, x); const v = M.synergy(id, x);
