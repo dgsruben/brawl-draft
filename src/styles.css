@@ -130,3 +130,4 @@ label{display:grid;gap:4px;font-size:13px;color:var(--mut);font-weight:800}
 .scrim .sgl small{text-align:center;font-weight:800;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scrim .sgl.aw{box-shadow:inset 4px 0 0 var(--grn)}.scrim .sgl.bw{box-shadow:inset -4px 0 0 var(--grn)}
 .scrim .pp{display:flex;gap:2px}
+.brand{display:flex;align-items:center;gap:12px}.brand img{width:56px;height:56px;filter:drop-shadow(0 4px 0 #000)}

@@ -82,7 +82,7 @@ export default function App() {
   const header = (
     <header className="top">
       <div>
-        <h1>OutDrafted</h1>
+        <h1 className="brand"><img src="/logo.png" alt="" width="56" height="56" />OutDrafted</h1>
         <DataLine status={status} st={st} src={S.src} />
       </div>
       <div className="topright">
