@@ -209,7 +209,11 @@ export function makeModel(st, names, nice) {
     const sim = rollout(order, at + mine.length, [...X, ...mine], Y, pool);
     const F = sim.A, E = sim.B, p = M.parts(F, E);
     const pos = M.pos(c, at);
-    const s = p.ind + p.vs + p.syn + p.arch + p.fm + pos;
+    const v = p.ind + p.vs + p.syn + p.arch + p.fm + pos;
+    // Confianza: para ORDENAR, un brawler poco jugado en este mapa resta hasta 3 puntos (0 desde ~400 partidas).
+    // El % que se enseña no lleva este descuento.
+    const conf = mine.reduce((a, x) => a + 3 * (1 - Math.min(1, Math.sqrt(M.n(x) / 400))), 0);
+    const s = v - conf;
     // lo que aporta c ahora mismo contra lo que ya hay (para la explicación)
     const reasons = [];
     for (const y of Y) { const v = M.duel(c, y); if (Math.abs(v) >= 0.4) reasons.push({ k: v > 0 ? 'gana' : 'pierde', v, id: y }); }
@@ -219,7 +223,7 @@ export function makeModel(st, names, nice) {
     const threats = theirs.filter(t => t.hits.length).sort((a, b) => b.hits.reduce((s, h) => s + h.v, 0) - a.hits.reduce((s, h) => s + h.v, 0));
     const n = M.n(c);
     return {
-      id: c, also, s, est: Math.max(20, Math.min(80, 50 + s)), ...p, pos, at, n,
+      id: c, also, s, v, conf, est: Math.max(20, Math.min(80, 50 + v)), ...p, pos, at, n,
       ranked: M.ranked(c), tour: M.tour(c).pts, unc: n < 150 ? 1 : 0,
       F, E, ours: sim.steps.filter(t => t.side === 'A').map(t => t.id), theirs, threats, reasons, X, Y, pool,
     };
@@ -292,7 +296,7 @@ export function makeModel(st, names, nice) {
         L.push({ t: 'Posición en torneos', s: d.g.map((x, k) => x.n ? `${nm[k]}: ${P(x.wr)} en ${N(x.n)} partidas (${x.times} veces)` : `${nm[k]}: nunca`).join(' · ') + (st.slotMaps ? ` · de ${N(st.slotMaps)} mapas con first pick conocido` : ''), v: Math.abs(e.pos) >= 0.05 ? e.pos : undefined });
       }
     }
-    if (e.n < 150) L.push({ t: 'Pocos datos', s: `solo ${N(e.n)} partidas Masters/Pro en este mapa: su WR cuenta con mucho margen de error. Con la recogida 24/7 se corrige sola.` });
+    if (e.conf > 0.1) L.push({ t: 'Pocos datos', s: `solo ${N(e.n)} partidas Masters/Pro en este mapa: para ordenar se le resta ${e.conf.toFixed(1)} por la poca confianza (el % no lo lleva). Con la recogida 24/7 se corrige sola.`, v: -e.conf });
     { const ln = M.lanes(e.F); if (ln) L.push({ t: 'Líneas', s: e.F.map((x, i) => `${nice(x)} ${ln[i].toLowerCase()}`).join(' · ') + (e.lane < 0 ? ` (reparto forzado: ${e.lane.toFixed(1)})` : ''), v: e.lane < 0 ? e.lane : undefined }); }
     const r = role(names[id]);
     L.push({ t: 'Rol', s: `${CLS[r.c][0]} · ${r.lane === 'm' ? 'línea media' : r.lane === 's' ? 'lateral' : 'medio o lateral'}` });
