@@ -101,3 +101,7 @@ label{display:grid;gap:4px;font-size:13px;color:var(--mut);font-weight:800}
 /* insignias de WR: texto negro sobre color, también dentro de .nm */
 .wr,.nm small.wr{color:#000;font-size:14px;font-weight:900;padding:2px 8px;text-shadow:none}
 .wr.hi{background:#3ee06f}
+.compo{font-size:14px;font-weight:900;color:#fff;margin:2px 0}.compo .me{color:var(--yel)}.compo .vs{color:#ff9aab;margin:0 4px}
+.mapcomps ul{list-style:none;padding:0;margin:4px 0 10px;display:grid;gap:6px}.mapcomps li{font-size:14px;font-weight:800}
+.mapcomps h3{margin:6px 0 2px;font-size:17px;color:var(--yel)}.mapcomps small{color:#bcd0ff;font-weight:700}
+.procomp{display:flex;align-items:center;gap:4px;flex-wrap:wrap}

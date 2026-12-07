@@ -7,7 +7,15 @@ export const CLS = {
   tk: ['Tanque', '#e8892c'], as: ['Asesino', '#b05cff'], dd: ['Daño', '#2fb7a3'], sn: ['Francotirador', '#3f7cff'],
   ar: ['Lanzador', '#7fbf3a'], ct: ['Controlador', '#e8538f'], sp: ['Apoyo', '#d6b400'], x: ['Otro', '#8a8fa8'],
 };
-export const role = name => ROLES[name] || { c: 'x', lane: 'f' };
+// Clase oficial (Liquipedia) de cada brawler: manda sobre la tabla de arriba y cubre brawlers nuevos.
+// La línea de un brawler que no está en la tabla sale de su clase.
+const LANE_BY_CLASS = { tk: 's', as: 's', dd: 's', sn: 'f', ar: 'm', ct: 'm', sp: 'm', x: 'f' };
+let OFFICIAL = {};
+export const setClasses = m => { OFFICIAL = m || {}; };
+export const role = name => {
+  const t = ROLES[name], c = OFFICIAL[name] || (t && t.c) || 'x';
+  return { c, lane: t ? t.lane : LANE_BY_CLASS[c] };
+};
 
 export const MODES = {
   gemGrab: 'Atrapagemas', brawlBall: 'Balón Brawl', heist: 'Atraco', bounty: 'Caza estelar', hotZone: 'Zona restringida', knockout: 'Noqueo',

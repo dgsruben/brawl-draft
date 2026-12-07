@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { makeModel } from './model.js';
-import { CLS, role, modeName, TIPS, img, mapImg } from './roles.js';
+import { CLS, role, modeName, TIPS, img, mapImg, setClasses } from './roles.js';
+
+// Las recomendaciones simulan el draft entero: se guardan por estado para no recalcular en cada tecla.
+const cacheStore = new WeakMap();
+const cached = (st, k, f) => { let m = cacheStore.get(st); if (!m) cacheStore.set(st, (m = new Map())); if (!m.has(k)) m.set(k, f()); return m.get(k); };
 
 const KEY = 'draftRanked.v2';
 const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'] };
@@ -48,7 +52,7 @@ export default function App() {
 
   const names = useMemo(() => Object.fromEntries(brawlers.map(b => [b.id, b.name])), [brawlers]);
   const nice = id => { const n = names[id] || '?'; return n.toLowerCase().replace(/(^|[\s-])\S/g, c => c.toUpperCase()); };
-  const M = useMemo(() => (st && brawlers.length ? makeModel(st, names, nice) : null), [st, names]);
+  const M = useMemo(() => { if (!st || !brawlers.length) return null; setClasses(st.classes); return makeModel(st, names, nice); }, [st, names]);
   const allIds = brawlers.map(b => b.id);
 
   if (status?.offline) return <Shell><div className="panel"><h2>No hay servidor</h2><p>Arranca la app con <code>npm start</code> y abre <code>http://localhost:5178</code>.</p></div></Shell>;
@@ -138,6 +142,7 @@ export default function App() {
     return (
       <Shell>{header}
         <MapBanner info={mapInfo} name={S.map} st={st} />
+        {M && <MapComps M={M} nice={nice} names={names} />}
         <div className="two">
           <section className="panel">
             <div className="seg top"><span className="lbl">¿Quién tiene first pick?</span>
@@ -172,43 +177,42 @@ export default function App() {
     const left = order.slice(idx + 1).filter(t => t === 'B').length;
     const double = order[idx + 1] === 'A';
     recTitle = 'Qué coger ahora · ' + M.posName(idx);
-    recSub = idx === 0 ? 'First pick: el rival responde con 2 picks seguidos. Mejor un brawler fuerte en el mapa y difícil de counterear.'
-      : left ? `Después eligen ${left} rival${left > 1 ? 'es' : ''}: se resta lo fácil de counterear cada opción.` : 'Last pick: ya no os pueden counterear. El mejor contra lo que tienen.';
-    const singles = pool.map(c => M.evalPick(c, A, B, left, pool, idx)).sort((a, b) => b.s - a.s);
-    // Doble selección: se busca la mejor pareja (la segunda se evalúa ya con la primera en el equipo)
-    let pairs = null;
-    if (double) {
-      const top = singles.slice(0, 10), out = [];
-      for (const e1 of top) for (const c2 of top) {
-        if (c2.id === e1.id) continue;
-        const e2 = M.evalPick(c2.id, [...A, e1.id], B, left, pool.filter(z => z !== e1.id), idx + 1);
-        if (out.some(p => p.ids[0] === c2.id && p.ids[1] === e1.id)) continue;
-        out.push({ ids: [e1.id, c2.id], s: e1.s + e2.s, syn: M.synergy(e1.id, c2.id) });
+    recSub = (idx === 0 ? 'First pick. ' : left ? '' : 'Last pick: ya no os pueden counterear. ')
+      + 'Cada opción se juzga por la compo final que permite (fuerza en el mapa, enfrentamientos, sinergias, tipo de compo y líneas)'
+      + (left ? ` y por la mejor respuesta del rival con sus ${left} pick${left > 1 ? 's' : ''}.` : '.');
+    const { singles, pairs } = cached(st, 'A' + S.first + JSON.stringify(S.picks), () => {
+      const singles = M.best(A, B, order, idx, pool);
+      // Doble selección: parejas evaluadas juntas como compo
+      let pairs = null;
+      if (double) {
+        const top = singles.slice(0, 8).map(e => e.id), out = [];
+        for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) out.push(M.evalPick(top[i], A, B, order, idx, pool, [top[j]]));
+        pairs = out.sort((a, b) => b.s - a.s).slice(0, 3);
       }
-      pairs = out.sort((a, b) => b.s - a.s).slice(0, 3);
-    }
+      return { singles, pairs };
+    });
     const pickPair = ids => set(s => ({ picks: [...s.picks, { t: 'A', id: ids[0] }, { t: 'A', id: ids[1] }] }));
     recs = <>
       {pairs && <div className="pairs"><h3>Doble selección: mejores parejas</h3>{pairs.map((p, i) => <div key={i} className="pair">
-        <Portrait id={p.ids[0]} name={names[p.ids[0]]} size={40} /><Portrait id={p.ids[1]} name={names[p.ids[1]]} size={40} />
-        <div className="nm">{nice(p.ids[0])} + {nice(p.ids[1])} <small>{p.syn >= 0.5 ? 'combinan ' + sgn(p.syn) : p.syn <= -0.5 ? 'combinan mal ' + sgn(p.syn) : ''}</small></div>
-        <div className="sc">{sgn(p.s)}</div><button onClick={() => pickPair(p.ids)}>Elegir los dos</button></div>)}</div>}
+        <Portrait id={p.id} name={names[p.id]} size={40} /><Portrait id={p.also[0]} name={names[p.also[0]]} size={40} />
+        <div className="nm">{nice(p.id)} + {nice(p.also[0])} <small>compo {p.F.map(nice).join(' + ')}{p.threats[0] ? ' · ojo con ' + nice(p.threats[0].id) : ''}</small></div>
+        <div className="sc">≈{p.est.toFixed(1)}%</div><button onClick={() => pickPair([p.id, p.also[0]])}>Elegir los dos</button></div>)}</div>}
       {singles.slice(0, 7).map((e, i) => <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Elegir" why={M.explain(e, S.map, allIds)} open={i === 0} />)}
     </>;
   } else if (cur === 'B') {
-    const left = order.slice(idx + 1).filter(t => t === 'A').length;
     recTitle = 'Lo que puede coger el rival · ' + M.posName(idx);
-    recSub = 'Sus mejores opciones y vuestra respuesta a cada una. Registra lo que cojan de verdad.';
-    recs = pool.map(c => M.evalPick(c, B, A, left, pool, idx)).sort((a, b) => b.s - a.s).slice(0, 6).map(e => {
-      const resp = pool.filter(z => z !== e.id).map(z => ({ z, v: M.base(z) + M.counter(z, e.id) })).sort((a, b) => b.v - a.v)[0];
-      return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Lo coge" extra={resp && <>vuestra respuesta: <b>{nice(resp.z)}</b></>} why={M.explain(e, S.map, allIds)} />;
+    recSub = 'Sus mejores opciones pensando en su compo, y vuestra respuesta en la simulación. Registra lo que cojan de verdad.';
+    const flip = order.map(t => (t === 'A' ? 'B' : 'A'));
+    const opts = cached(st, 'B' + S.first + JSON.stringify(S.picks), () => M.best(B, A, flip, idx, pool).slice(0, 6));
+    recs = opts.map(e => {
+      const resp = e.theirs[0];
+      return <Rec key={e.id} e={e} M={M} nice={nice} names={names} onPick={choose} btn="Lo coge" enemy extra={resp && <>vuestra respuesta: <b>{nice(resp.id)}</b></>} why={M.explain(e, S.map, allIds)} />;
     });
   } else if (idx >= 6) {
-    let mu = 0; for (const a of A) for (const b of B) mu += M.counter(a, b);
-    const ta = A.reduce((s, id) => s + M.base(id), 0), tb = B.reduce((s, id) => s + M.base(id), 0);
-    const tot = (ta - tb) / 3 + mu / 3;
-    recTitle = 'Resumen del draft'; recSub = 'Ventaja estimada en puntos de winrate (positiva = a vuestro favor).';
-    recs = <><p className="big" style={{ color: tot >= 0 ? 'var(--grn)' : 'var(--red)' }}>{sgn(tot)}</p><p className="why">Fuerza en el mapa: nosotros {sgn(ta)} · rival {sgn(tb)} · enfrentamientos {sgn(mu)}</p></>;
+    const p = M.parts(A, B), tot = M.teamV(A, B);
+    recTitle = 'Resumen del draft'; recSub = 'Victoria estimada de vuestra compo contra la suya, con datos de Ranked Masters/Pro de este mapa.';
+    recs = <><p className="big" style={{ color: tot >= 0 ? 'var(--grn)' : 'var(--red)' }}>≈{(50 + tot).toFixed(1)}%</p>
+      <p className="why">Fuerza en el mapa {sgn(p.ind)} · enfrentamientos {sgn(p.vs)} · sinergias {sgn(p.syn)} · tipo de compo {sgn(p.arch)} · líneas {sgn(p.lane)}</p></>;
   }
 
   const slots = (t, list, lanes) => {
@@ -277,26 +281,28 @@ function BanSug({ name, wr, n, wrc, est, first, portrait, onBan, info }) {
   );
 }
 
-function Rec({ e, M, nice, names, onPick, btn, extra, why, open }) {
-  const w = Math.max(6, Math.min(100, 50 + e.s * 5));
+function Rec({ e, M, nice, names, onPick, btn, extra, why, open, enemy }) {
+  const w = Math.max(6, Math.min(100, (e.est - 35) * 3.3));
+  const who = enemy ? 'Su compo' : 'Compo';
   return (
     <div className="rec">
       <Portrait id={e.id} name={names[e.id]} size={52} />
       <div>
-        <div className="nm">{nice(e.id)} <WrBadge wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} />{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>} <small className={'wr ' + wrCls(e.est / 100)} title="WR estimado si se coge en esta posición del draft">≈{e.est.toFixed(1)}% aquí</small></div>
+        <div className="nm">{nice(e.id)} <WrBadge wr={M.wrRaw(e.id)} n={M.n(e.id)} wrc={M.wrC(e.id)} />{M.n(e.id) < 150 && <small className="wr lo">pocos datos</small>}</div>
         <div className="bar"><span style={{ width: w + '%' }} /></div>
+        <div className="compo">{who}: {e.F.map((x, i) => <span key={x} className={x === e.id ? 'me' : ''}>{i ? ' + ' : ''}{nice(x)}</span>)}
+          {e.E.length > 0 && <> <span className="vs">vs</span> {e.E.map(nice).join(' + ')}</>}</div>
         <div className="why">
-          ranked {e.ranked >= 0 ? <b>{sgn(e.ranked)}</b> : <em>{sgn(e.ranked)}</em>} · torneos {e.tour >= 0 ? <b>{sgn(e.tour)}</b> : <em>{sgn(e.tour)}</em>}
-          {e.reasons.map((r, i) => <span key={i}> · {r.k === 'gana' ? <b>gana a {nice(r.id)}</b> : r.k === 'pierde' ? <em>pierde con {nice(r.id)}</em> : <>combina con {nice(r.id)}</>}</span>)}
-          {e.threats.length > 0 && <span> · <em>riesgo: {e.threats.map(t => nice(t.id)).join(', ')}</em></span>}
+          {e.reasons.map((r, i) => <span key={i}>{i ? ' · ' : ''}{r.k === 'gana' ? <b>gana a {nice(r.id)}</b> : r.k === 'pierde' ? <em>pierde con {nice(r.id)}</em> : <>combina con {nice(r.id)}</>}</span>)}
+          {e.threats.length > 0 && <span>{e.reasons.length ? ' · ' : ''}<em>ojo con {e.threats.slice(0, 2).map(t => nice(t.id)).join(', ')}</em></span>}
           {extra && <span> · {extra}</span>}
         </div>
         {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
           <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">Total {sgn(e.s)} = Ranked {sgn(e.ranked)} + torneos {sgn(e.tour)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.sy)} + líneas {sgn(e.comp)}{Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} − riesgo {e.risk.toFixed(1)} + negar {e.deny.toFixed(1)}{e.unc > 0.05 ? ' − pocos datos ' + e.unc.toFixed(1) : ''}</div>
+          <div className="sub">≈{e.est.toFixed(1)}% = 50 + fuerza en el mapa {sgn(e.ind)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.syn)} + tipo de compo {sgn(e.arch)} + líneas {sgn(e.lane)}{Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} (con la compo final simulada)</div>
         </details>}
       </div>
-      <div className="act"><div className="sc">{sgn(e.s)}</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
+      <div className="act"><div className="sc">≈{e.est.toFixed(1)}%</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
     </div>
   );
 }
@@ -321,6 +327,26 @@ function Plan({ A, B, la, lb, M, S, nice, names, mode }) {
         {focus && <div className="lane-card"><Portrait id={focus.e} name={names[focus.e]} size={56} /><div><div className="who">Foco</div><div className="disp">Matad primero a {nice(focus.e)}</div><div className="why">Es el que más daño hace a vuestro equipo según los datos.</div></div></div>}
       </div>
       {mode && TIPS[mode] && <ul className="tips">{TIPS[mode].map(t => <li key={t}>{t}</li>)}</ul>}
+    </section>
+  );
+}
+
+// Cómo se juega el mapa: tipos de compo que ganan y pierden en Ranked Masters/Pro, y compos de los pros.
+function MapComps({ M, nice, names }) {
+  const list = M.archList();
+  const name = k => k.split('-').map(c => (CLS[c] ? CLS[c][0] : '?')).join(' + ');
+  const good = list.slice(0, 4), bad = list.slice(-3).reverse().filter(x => x.v < 0 && !good.includes(x));
+  const pro = M.T && M.T.comps ? Object.entries(M.T.comps).sort((a, b) => b[1][2] - a[1][2]).slice(0, 4) : [];
+  if (!list.length && !pro.length) return null;
+  const row = (x, cls) => <li key={x.k}><span className={'wr ' + cls}>{(x.wr * 100).toFixed(1)}%</span> <b>{name(x.k)}</b> <small>{x.n.toLocaleString('es-ES')} partidas · {x.v >= 0 ? '+' : ''}{x.v.toFixed(1)} sobre sus brawlers sueltos</small></li>;
+  return (
+    <section className="panel mapcomps"><h2>Cómo se juega este mapa</h2>
+      <p className="sub">Tipos de compo (clases de los 3) en Ranked Masters/Pro de este mapa. El + o − es lo que ganan por encima de lo que darían sus brawlers sueltos: lo que aporta la compo en sí.</p>
+      <div className="two">
+        <div><h3>Funcionan</h3><ul>{good.map(x => row(x, 'hi'))}</ul>{bad.length > 0 && <><h3>Evitar</h3><ul>{bad.map(x => row(x, 'lo'))}</ul></>}</div>
+        {pro.length > 0 && <div><h3>Compos pro ({M.tLevel === 'mapa' ? 'este mapa' : 'este modo'})</h3><ul>{pro.map(([k, c]) => <li key={k} className="procomp">
+          {k.split('-').map(Number).map(id => <Portrait key={id} id={id} name={names[id]} size={30} />)} <span>{k.split('-').map(Number).map(nice).join(' + ')} <small>{c[2]} {c[2] === 1 ? 'vez' : 'veces'} · {c[3]} sets ganados · {c[0]}-{c[1]}</small></span></li>)}</ul></div>}
+      </div>
     </section>
   );
 }

@@ -12,6 +12,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { exec } from 'node:child_process';
 import zlib from 'node:zlib';
+import { role, setClasses } from '../src/roles.js';
 
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
@@ -50,6 +51,9 @@ const seen = new Set(battles.map(b => b.k));
 const players = new Map(Object.entries(readJSON(df('players.json'), {}))); // tag -> [último rastreo, mejor rango visto]
 let brawlers = readJSON(df('brawlers.json'), []);
 let tourney = readJSON(df('tourney.json'), { fetched: 0, sets: [] });
+// Clase oficial de cada brawler (Liquipedia): { NOMBRE: 'tk' | 'as' | ... }
+let classes = readJSON(df('classes.json'), {});
+setClasses(classes);
 const status = { running: false, lastRun: null, lastError: null, crawled: 0, added: 0, typesSeen: {}, progress: 0, tourneyError: null, tourneyRunning: false };
 const statsCache = new Map();
 
@@ -225,6 +229,30 @@ function parsePage(title, text) {
   return sets;
 }
 
+const CLASS_LQ = { 'damage dealer': 'dd', tank: 'tk', marksman: 'sn', artillery: 'ar', controller: 'ct', support: 'sp', assassin: 'as' };
+const lqTitle = n => n.toLowerCase().replace(/(^|[\s-])\S/g, c => c.toUpperCase());
+async function fetchClasses() {
+  const missing = brawlers.filter(b => !classes[b.name]);
+  if (!missing.length) return;
+  try {
+    for (let i = 0; i < missing.length; i += 20) {
+      const part = missing.slice(i, i + 20);
+      // algunas páginas se llaman "Bull (Brawler)": se piden las dos formas
+      const r = await lq({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', redirects: '1', titles: part.flatMap(b => [lqTitle(b.name), lqTitle(b.name) + ' (Brawler)']).join('|') });
+      const byTitle = {};
+      for (const p of Object.values(r?.query?.pages || {})) {
+        const m = (p.revisions?.[0]?.slots?.main?.['*'] || '').match(/\|\s*class\s*=\s*([^|\n}]+)/);
+        if (m && CLASS_LQ[m[1].trim().toLowerCase()]) byTitle[norm(p.title)] = CLASS_LQ[m[1].trim().toLowerCase()];
+      }
+      for (const red of r?.query?.redirects || []) if (byTitle[norm(red.to)]) byTitle[norm(red.from)] = byTitle[norm(red.to)];
+      for (const b of part) { const c = byTitle[norm(lqTitle(b.name))] || byTitle[norm(lqTitle(b.name) + ' (Brawler)')]; if (c) classes[b.name] = c; }
+      await sleep(2500);
+    }
+    saveF('classes.json', classes); setClasses(classes); statsCache.clear();
+    console.log('[clases] ' + Object.keys(classes).length + ' brawlers con clase oficial');
+  } catch (e) { console.log('[clases] ERROR ' + e.message); }
+}
+
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
   // datos guardados antes de apuntar quién tenía first pick: se vuelven a descargar
@@ -289,7 +317,7 @@ function tourneyStats() {
       P.forEach((n, i) => { const id = ids[n]; if (!id) return; const e = slot[id] || (slot[id] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]); const x = e[g[i]]; x[0] += w; x[1] += w + l; x[2]++; });
     }
   }
-  const bucket = (o, k) => o[k] || (o[k] = { sets: 0, wsets: 0, games: 0, pick: {}, ban: {}, wban: {}, ex: {} });
+  const bucket = (o, k) => o[k] || (o[k] = { sets: 0, wsets: 0, games: 0, pick: {}, ban: {}, wban: {}, ex: {}, comps: {} });
   for (const s of recent) {
     const wt = 0.5 ** ((Date.now() - s.date) / 864e5 / cfg.halfLife);
     for (const B of [bucket(maps, s.map), bucket(modes, s.mode)]) {
@@ -298,6 +326,7 @@ function tourneyStats() {
       for (const id of banned) { B.ban[id] = (B.ban[id] || 0) + 1; B.wban[id] = (B.wban[id] || 0) + wt; }
       for (const [P, w, l, team, rival] of [[s.p1, s.s1, s.s2, s.t1, s.t2], [s.p2, s.s2, s.s1, s.t2, s.t1]]) {
         const pids = P.map(n => ids[n]).filter(Boolean);
+        if (pids.length === 3) { const ck = [...pids].sort((a, b) => a - b).join('-'); const c = B.comps[ck] || (B.comps[ck] = [0, 0, 0, 0]); c[0] += w; c[1] += l; c[2]++; if (w > l) c[3]++; }
         for (const id of pids) {
           const e = B.pick[id] || (B.pick[id] = [0, 0, 0, 0, 0, 0, 0]); // victorias, partidas, sets elegidos, sets ganados, y las 3 primeras ponderadas por antigüedad
           e[0] += w; e[1] += w + l; e[2]++; if (w > l) e[3]++; e[4] += w * wt; e[5] += (w + l) * wt; e[6] += wt;
@@ -318,7 +347,7 @@ async function loadRemote() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const snap = await r.json();
     remote = snap; remoteError = null;
-    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney;
+    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.classes) { classes = snap.classes; setClasses(classes); }
     statsCache.clear();
     try { saveF('remote.json', snap); } catch { /* caché opcional */ }
     console.log(`[remoto] estadísticas de ${new Date(snap.generated).toLocaleString('es-ES')}: ${snap.stats.games} partidas Masters/Pro`);
@@ -341,14 +370,36 @@ function computeStats() {
     const isPro = T.ok && g.r >= T.pro;
     s.games++; if (isPro) s.pro++;
     const md = s.modes[g.mode] || (s.modes[g.mode] = {});
-    const mp = s.maps[g.map] || (s.maps[g.map] = { name: g.map, mode: g.mode, id: g.mapId, n: 0, nPro: 0, n24: 0, last: 0, b: {}, bPro: {} });
+    const mp = s.maps[g.map] || (s.maps[g.map] = { name: g.map, mode: g.mode, id: g.mapId, n: 0, nPro: 0, n24: 0, last: 0, b: {}, bPro: {}, syn: {}, vs: {}, arch: {} });
     mp.n++; if (newest - g.t < 864e5) mp.n24++; if (isPro) mp.nPro++; if (g.t > mp.last) mp.last = g.t;
     for (const [team, won] of [[g.w, 1], [g.l, 0]]) {
       for (const x of team) { inc(s.global, x, won); inc(md, x, won); inc(mp.b, x, won); if (isPro) inc(mp.bPro, x, won); }
-      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) if (team[i] !== team[j]) inc(s.syn, key(team[i], team[j]), won);
+      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) if (team[i] !== team[j]) { inc(s.syn, key(team[i], team[j]), won); inc(mp.syn, key(team[i], team[j]), won); }
     }
-    for (const a of g.w) for (const b of g.l) if (a !== b) inc(s.vs, key(a, b), a < b ? 1 : 0);
+    for (const a of g.w) for (const b of g.l) if (a !== b) { inc(s.vs, key(a, b), a < b ? 1 : 0); inc(mp.vs, key(a, b), a < b ? 1 : 0); }
   }
+  // Tipos de compo (clases de los 3, p. ej. "sn-sn-tk"): cuánto ganan POR ENCIMA de lo que darían sus brawlers sueltos.
+  // residuo = resultado − (0,5 + WR medio propio − WR medio rival), con el WR de cada brawler en ese mapa.
+  const cls = {}; for (const b of brawlers) cls[b.id] = role(b.name).c;
+  const ck = t => t.map(x => cls[x] || 'x').sort().join('-');
+  s.archMode = {};
+  for (const g of battles) {
+    if (T.ok && !(g.r != null && g.r >= T.masters)) continue;
+    const mp = s.maps[g.map];
+    const mwr = id => { const e = mp.b[id] || [0, 0]; return (e[0] + 10) / (e[1] + 20); };
+    const avg = t => t.reduce((a, x) => a + mwr(x), 0) / 3;
+    const dw = avg(g.w) - avg(g.l);
+    const am = s.archMode[g.mode] || (s.archMode[g.mode] = {});
+    for (const [team, won, d] of [[g.w, 1, dw], [g.l, 0, -dw]]) {
+      const r = won - (0.5 + d), k = ck(team);
+      for (const o of [mp.arch, am]) { const e = o[k] || (o[k] = [0, 0, 0]); e[0] += r; e[1]++; e[2] += won; }
+    }
+  }
+  // por mapa solo se guardan parejas con datos suficientes (el archivo no crece sin control)
+  const prune = (o, min) => { for (const k in o) if (o[k][1] < min) delete o[k]; };
+  const round = o => { for (const k in o) o[k][0] = Math.round(o[k][0] * 100) / 100; };
+  for (const mp of Object.values(s.maps)) { prune(mp.syn, 8); prune(mp.vs, 8); prune(mp.arch, 5); round(mp.arch); }
+  for (const am of Object.values(s.archMode)) { prune(am, 5); round(am); }
   s.tourney = tourneyStats();
   s.rank = { ok: T.ok, masters: T.masters, pro: T.pro, max: T.max };
   statsCache.set('s', s);
@@ -410,7 +461,7 @@ const server = http.createServer(async (req, res) => {
     const m = s.maps[name] || { name, mode: (tourney.sets.find(x => x.map === name) || {}).mode || '', n: 0, nPro: 0, b: {}, bPro: {} };
     return send(res, 200, {
       map: name, mode: m.mode, games: m.n, gamesPro: m.nPro, b: m.b, bPro: m.bPro, modeB: s.modes[m.mode] || {}, globalB: s.global, vs: s.vs, syn: s.syn,
-      rank: s.rank, total: s.games, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null, slot: s.tourney.slot || {}, slotMaps: s.tourney.slotMaps || 0,
+      rank: s.rank, classes, total: s.games, synM: m.syn || {}, vsM: m.vs || {}, arch: m.arch || {}, archMode: (s.archMode || {})[m.mode] || {}, t: s.tourney.maps[name] || null, tm: s.tourney.modes[m.mode] || null, slot: s.tourney.slot || {}, slotMaps: s.tourney.slotMaps || 0,
       tinfo: { halfLife: s.tourney.halfLife, sets: s.tourney.sets, pages: s.tourney.pages, days: s.tourney.days, fetched: s.tourney.fetched },
     });
   }
@@ -428,13 +479,14 @@ function openBrowser() { if (process.platform === 'win32') exec(`start "" "${URL
 async function collectOnce() {
   // Usado por la GitHub Action: torneos (si toca), una ronda de Ranked y publicar snapshot.json
   await fetchTourney(false);
+  await fetchClasses();
   if (!cfg.token) status.lastError = 'Falta el secreto BS_TOKEN en GitHub';
   await cycle();
   const s = computeStats();
   const { tourney: _t, ...stats } = s;
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const mapIds = {}; for (const b of battles) if (b.mapId) mapIds[b.map] = b.mapId;
-  const snap = { generated: Date.now(), brawlers, rank: s.rank, stats, mapIds,
+  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds,
     tourney: { fetched: tourney.fetched, pages: tourney.pages, sets: tourney.sets.filter(x => x.date >= cutoff) },
     collector: { players: players.size, crawled: status.crawled, added: status.added, lastError: status.lastError, tourneyError: status.tourneyError, typesSeen: status.typesSeen, apiMode: apiBase === PROXY ? 'proxy' : 'directo', battles: battles.length } };
   fs.writeFileSync(path.join(HOME, 'snapshot.json'), JSON.stringify(snap));
