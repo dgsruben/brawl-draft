@@ -19,7 +19,7 @@ app.whenReady().then(async () => {
   process.env.BRAWLDRAFT_DIST = path.join(__dirname, '..', 'dist');
   require('../build/server.cjs');
 
-  win = new BrowserWindow({
+  win = new BrowserWindow({ icon: path.join(__dirname, '..', 'build-res', 'icon.png'),
     width: 1300, height: 880, minWidth: 420, minHeight: 600,
     title: 'Brawl Draft', backgroundColor: '#1450d8', autoHideMenuBar: true, show: false,
     webPreferences: { contextIsolation: true, sandbox: true },

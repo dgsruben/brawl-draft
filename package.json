@@ -32,14 +32,16 @@
       "electron/**",
       "build/server.cjs",
       "dist/**",
-      "package.json"
+      "package.json",
+      "build-res/icon.png"
     ],
     "directories": {
       "output": "release"
     },
     "win": {
       "target": "portable",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true,
+      "icon": "build-res/icon.png"
     },
     "portable": {
       "artifactName": "BrawlDraft.exe"
