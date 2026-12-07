@@ -5,7 +5,7 @@
 // (mapa → modo → global) para que un brawler con 5 partidas no salga primero por suerte.
 import { role, CLS } from './roles.js';
 
-const K_MAP = 150, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_MAPPAIR = 40, K_ARCH = 60, K_T = 12, CAP = 6;
+const K_MAP = 150, K_MODE = 40, K_GLOBAL = 20, K_PAIR = 80, K_MAPPAIR = 40, K_ARCH = 300, K_T = 12, CAP = 6;
 const clamp = v => Math.max(-CAP, Math.min(CAP, v));
 const P = x => (x * 100).toFixed(1) + '%';
 const N = n => n.toLocaleString('es-ES');
@@ -98,7 +98,7 @@ export function makeModel(st, names, nice) {
     archMemo.set(mk, out); return out;
   };
   M.archOf = archOf; M.archKey = archKey;
-  M.archList = () => Object.entries(st.arch || {}).filter(([, e]) => e[1] >= 25)
+  M.archList = () => Object.entries(st.arch || {}).filter(([, e]) => e[1] >= 60)
     .map(([k, e]) => ({ k, ...archOf(k), wr: e[2] / e[1] })).sort((a, b) => b.v - a.v);
 
   // Posición en el draft 1-2-2-1: 0 = 1.ª selección, 1 = de la 2.ª a la 5.ª, 2 = última (6.ª).
@@ -246,7 +246,8 @@ export function makeModel(st, names, nice) {
       L.unshift({ t: 'Compo objetivo', s: F.map(nice).join(' + ') + (e.E.length ? ` contra ${e.E.map(nice).join(' + ')} (lo más probable que cojan)` : '') + ` · ≈${e.est.toFixed(1)} % de victoria estimado`, v: e.s });
       L.push({ t: 'Tipo de compo', s: ar.n >= 15
         ? `${nm}: en este mapa gana ${P(ar.wins / ar.n)} en ${N(ar.n)} partidas Masters/Pro, ${ar.v >= 0 ? '+' : ''}${ar.v.toFixed(1)} sobre lo que darían sus brawlers sueltos`
-        : `${nm}: casi no se juega en este mapa (${N(ar.n)} partidas)` + (ar.nMode ? `; en el modo, ${N(ar.nMode)} partidas` : ''), v: e.arch });
+        : `${nm}: casi no se juega en este mapa (${N(ar.n)} partidas)` + (ar.nMode ? `; en el modo, ${N(ar.nMode)} partidas` : ''), v: ar.v });
+      if (e.E.length === 3) { const ke = archKey(e.E), ae = archOf(ke); L.push({ t: 'Su tipo de compo', s: ke.split('-').map(c => CLS[c] ? CLS[c][0] : '?').join(' + ') + (ae.n >= 15 ? `: ${P(ae.wins / ae.n)} en ${N(ae.n)} partidas en este mapa` : ': casi no se juega aquí'), v: -ae.v }); }
       const pro = proComp(F);
       if (pro) L.push({ t: 'Compo pro', s: pro });
     }

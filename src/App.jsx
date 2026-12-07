@@ -299,7 +299,7 @@ function Rec({ e, M, nice, names, onPick, btn, extra, why, open, enemy }) {
         </div>
         {why && <details className="whybox" open={open}><summary>Por qué {nice(e.id)}</summary>
           <ul>{why.map((l, i) => <li key={i}><span className="wt">{l.t}</span> {l.s}{l.v != null && Math.abs(l.v) >= 0.05 && <span className={l.v >= 0 ? 'pos' : 'neg'}> {sgn(l.v)}</span>}</li>)}</ul>
-          <div className="sub">≈{e.est.toFixed(1)}% = 50 + fuerza en el mapa {sgn(e.ind)} + enfrentamientos {sgn(e.vs)} + sinergias {sgn(e.syn)} + tipo de compo {sgn(e.arch)} + líneas {sgn(e.lane)}{Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} (con la compo final simulada)</div>
+          <div className="sub">≈{e.est.toFixed(1)}% = 50 + (vuestra compo − la suya en: fuerza en el mapa {sgn(e.ind)}, enfrentamientos {sgn(e.vs)}, sinergias {sgn(e.syn)}, tipo de compo {sgn(e.arch)}, líneas {sgn(e.lane)}){Math.abs(e.pos) >= 0.05 ? ' + posición ' + sgn(e.pos) : ''} (con la compo final simulada)</div>
         </details>}
       </div>
       <div className="act"><div className="sc">≈{e.est.toFixed(1)}%</div><button onClick={() => onPick(e.id)}>{btn}</button></div>
