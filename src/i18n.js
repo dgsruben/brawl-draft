@@ -24,4 +24,5 @@ const MAP_ES = {
   'open zone': 'Zona abierta', 'four levels': 'Cuatro niveles',
 };
 // Nombre del mapa en el idioma actual (el original en inglés se guarda para los datos)
-export const mapName = n => (LANG === 'es' && n ? MAP_ES[n.toLowerCase()] || n : n || '');
+// Los mapas siempre con su nombre oficial en inglés (como en la escena competitiva). MAP_ES queda para la app casual.
+export const mapName = n => n || '';

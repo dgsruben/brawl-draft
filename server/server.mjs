@@ -19,6 +19,7 @@ import { fetchBrawlInfo } from './brawlinfo.mjs';
 
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
+const LOGOS = path.join(HOME, 'logos'); // logos de los equipos (descargados de Liquipedia por el recolector)
 fs.mkdirSync(DATA, { recursive: true });
 const CONFIG = path.join(HOME, 'config.json');
 const readJSON = (f, d) => {
@@ -36,7 +37,7 @@ const cfg = {
   countries: conf.countries || ['global', 'es', 'mx', 'us', 'br', 'fr', 'de', 'ar', 'it', 'kr', 'jp'],
   types: new Set(conf.battleTypes || ['soloRanked']),
   tourneyDays: +(conf.tourneyDays || 365),
-  scrimDays: +(conf.scrimDays || 60),
+  scrimDays: +(conf.scrimDays || 365), // la base de datos guarda un año de scrims
   halfLife: +(conf.tourneyHalfLifeDays || 75), // un torneo de hace 75 días cuenta la mitad que uno de hoy
   scrimHalfLife: +(conf.scrimHalfLifeDays || 21), // las scrims caducan antes: siguen los parches
   remote: COLLECT ? '' : (process.env.BRAWLDRAFT_REMOTE ?? conf.remote ?? DEFAULT_REMOTE),
@@ -78,6 +79,7 @@ function teamOf(tags) {
 }
 let scrims = readJSON(df('scrims.json'), []);
 let binfo = readJSON(df('brawlinfo.json'), { fetched: 0, b: {} }); // ficha técnica de cada brawler (Liquipedia)
+let tinfo = readJSON(df('teaminfo.json'), { fetched: 0, t: {} }); // logo, nombre oficial, región y país de cada equipo (Liquipedia)
 const scrimSeen = new Set(scrims.map(s => s.k));
 const status = { running: false, lastRun: null, lastError: null, crawled: 0, added: 0, scrimsAdded: 0, proCrawled: 0, typesSeen: {}, progress: 0, tourneyError: null, tourneyRunning: false };
 const statsCache = new Map();
@@ -165,7 +167,7 @@ function scrimFrom(it, b, tag) {
   scrimSeen.add(k); status.scrimsAdded++;
   const win = b.result === 'victory' ? me : 1 - me;
   scrims.push({ k, t: parseTime(it.battleTime), mode, map, mapId: it.event?.id || 0, w: ids[win], l: ids[1 - win], wTeam: tn[win], lTeam: tn[1 - win],
-    wn: b.teams[win].map(p => p.name), ln: b.teams[1 - win].map(p => p.name) });
+    wn: b.teams[win].map(p => p.name), ln: b.teams[1 - win].map(p => p.name), wtg: tags[win], ltg: tags[1 - win] });
 }
 
 async function cycle() {
@@ -179,7 +181,13 @@ async function cycle() {
       for (const p of r?.items || []) if (!players.has(p.tag)) players.set(p.tag, [0, 0]);
     }
     // Primero los jugadores de los equipos pro (sus scrims y su Ranked), todos en cada ronda
-    const pro = [...teamTags.keys()];
+    // Equipos del directorio + rivales que se repiten en sus scrims de las últimas 2 semanas (sus registros
+    // guardan partidas que a veces ya no están en el de los jugadores del directorio)
+    const rc = new Map(), since = Date.now() - 14 * 864e5;
+    for (const g of scrims) if (g.t >= since) for (const tg of [...(g.wtg || []), ...(g.ltg || [])]) if (!teamTags.has(tg)) rc.set(tg, (rc.get(tg) || 0) + 1);
+    const rivals = [...rc.entries()].filter(e => e[1] >= 3).sort((a, b) => b[1] - a[1]).slice(0, 120).map(e => e[0]);
+    status.rivalsCrawled = rivals.length;
+    const pro = [...teamTags.keys(), ...rivals];
     let j = 0;
     const proWorker = async () => { while (j < pro.length) { await crawl(pro[j++]); status.proCrawled++; } };
     await Promise.all(Array.from({ length: 6 }, proWorker));
@@ -260,24 +268,44 @@ function lateMatches(text) {
   return out;
 }
 
+// Torneos oficiales (Supercell) frente a torneos de terceros
+const OFFICIAL = /^Brawl Stars (Championship|World Finals|Challengers)\//;
+const tourName = t => t.replace(/^Brawl Stars Championship\//, 'BSC ').replace(/^Brawl Stars World Finals\//, 'World Finals ')
+  .replace(/^Brawl Stars Challengers\//, 'Challengers ').replace(/_/g, ' ').replace(/\//g, ' · ');
 function parsePage(title, text) {
   const sets = [];
   const late = lateMatches(text);
-  const tour = title.replace(/^Brawl Stars (Championship|World Finals)\//, (m, a) => (a === 'World Finals' ? 'World Finals ' : 'BSC ')).replace(/\//g, ' · ');
+  const tour = tourName(title), tier = OFFICIAL.test(title) ? 'o' : 'x';
   for (const match of blocks(text, 'Match\n').concat(blocks(text, 'Match|'), blocks(text, 'Match ')).filter((v, i, a) => a.indexOf(v) === i)) {
     const isLate = late.has(match);
     const date = Date.parse(field(match, 'date').replace(/\{\{.*$/, '').replace(/ - .*$/, ''));
     if (!date) continue;
     const team = n => { const m = match.match(new RegExp('\\|opponent' + n + '\\s*=\\s*\\{\\{TeamOpponent\\|([^|}]+)')); return m ? m[1].trim() : 'Equipo ' + n; };
     const t1 = team(1), t2 = team(2);
+    // cabecera del partido (antes del veto y de los mapas): bans globales, MVP, VOD y al mejor de cuántos
+    const cut = match.search(/\{\{Map(Veto)?\b/);
+    const head = cut > 0 ? match.slice(0, cut) : match;
+    const gban = n => [1, 2, 3, 4, 5].map(i => norm(field(head, `t${n}b${i}`))).filter(Boolean);
+    const gb1 = gban(1), gb2 = gban(2), mvp = field(match, 'mvp'), vod = field(head, 'vod'), bo = +field(head, 'bestof') || 0;
+    // veto: quién eligió cada mapa (1, 2) o si fue el decisivo (0)
+    const picker = {};
+    const mv = blocks(match, 'MapVeto')[0];
+    if (mv) {
+      for (const n of [1, 2]) for (let i = 1; i <= 5; i++) { const m = field(mv, `t${n}map${i}`); if (m) picker[m.toLowerCase()] = n; }
+      const d = field(mv, 'decider'); if (d) picker[d.toLowerCase()] = 0;
+    }
     for (const mp of blocks(match, 'Map')) {
+      if (mp.startsWith('{{MapVeto')) continue;
       if (/winner\s*=\s*skip/.test(mp)) continue;
       const picks = n => [1, 2, 3].map(i => norm(field(mp, `t${n}c${i}`))).filter(Boolean);
       const bans = n => [1, 2, 3].map(i => norm(field(mp, `t${n}b${i}`))).filter(Boolean);
       const p1 = picks(1), p2 = picks(2);
       const s1 = +field(mp, 'score1') || 0, s2 = +field(mp, 'score2') || 0;
       if (p1.length !== 3 || p2.length !== 3 || s1 + s2 === 0) continue;
-      sets.push({ date, tour, map: field(mp, 'map'), mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2, fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0, late: isLate });
+      const map = field(mp, 'map');
+      sets.push({ date, tour, tier, page: title, map, mode: MODE_LQ[field(mp, 'maptype').toLowerCase()] || '', t1, t2, p1, p2, b1: bans(1), b2: bans(2), s1, s2,
+        fp: [1, 2].includes(+field(mp, 'firstpick')) ? +field(mp, 'firstpick') : 0, late: isLate,
+        gb1, gb2, mvp, vod, bo, mvod: field(mp, 'vod'), pk: picker[map.toLowerCase()] ?? -1 });
     }
   }
   return sets;
@@ -307,6 +335,87 @@ async function fetchClasses() {
   } catch (e) { console.log('[clases] ERROR ' + e.message); }
 }
 
+async function lqPost(params) {
+  const r = await fetch(LQ, { method: 'POST', headers: { 'User-Agent': UA, 'Accept-Encoding': 'gzip', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ format: 'json', ...params }) });
+  if (!r.ok) throw new Error('Liquipedia respondió ' + r.status);
+  return r.json();
+}
+// Logos y datos de los equipos: los del directorio y los que aparecen en torneos (una vez al día)
+async function fetchTeamInfo(force) {
+  if (!force && Object.keys(tinfo.t || {}).length && Date.now() - tinfo.fetched < 24 * 36e5) return;
+  try {
+    const cnt = new Map();
+    for (const se of compDB()) if (se.k === 't') for (const n of [se.a, se.b]) cnt.set(n, (cnt.get(n) || 0) + (se.tier === 'o' ? 3 : 1));
+    for (const t of TEAMS) cnt.set(t.team, 99);
+    const names = [...cnt].filter(e => e[1] >= 2 && !/^Equipo \d$|^TBD$/i.test(e[0])).sort((a, b) => b[1] - a[1]).slice(0, 600).map(e => e[0]);
+    const out = {};
+    // 1) plantilla {{Team|...}}: nombre oficial, página y archivos del logo (modo oscuro y claro)
+    for (let i = 0; i < names.length; i += 80) {
+      const part = names.slice(i, i + 80);
+      const r = await lqPost({ action: 'expandtemplates', prop: 'wikitext', text: part.map((n, j) => `@@${j}@@{{Team|${n}}}`).join('\n') });
+      const txt = r?.expandtemplates?.wikitext || '';
+      txt.split(/@@(\d+)@@/).forEach((chunk, idx, arr) => {
+        if (idx % 2 === 0 || idx + 1 >= arr.length) return;
+        const n = part[+chunk], c = arr[idx + 1];
+        const page = (c.match(/team-template-text">\[\[([^|\]]+)/) || [])[1];
+        if (!page) return;
+        out[n.toLowerCase().replace(/\s+/g, ' ').trim()] = { name: (c.match(/data-highlighting-class="([^"]+)"/) || [])[1] || page, page,
+          fd: (c.match(/team-template-darkmode">\[\[File:([^|\]]+)/) || [])[1] || '', fl: (c.match(/team-template-lightmode">\[\[File:([^|\]]+)/) || c.match(/\[\[File:([^|\]]+)/) || [])[1] || '' };
+      });
+      await sleep(2500);
+    }
+    // 2) URL de cada logo (miniatura de 96 px; el de modo oscuro si existe)
+    const files = [...new Set(Object.values(out).map(t => t.fd || t.fl).filter(Boolean))];
+    const url = {};
+    for (let i = 0; i < files.length; i += 50) {
+      const r = await lq({ action: 'query', prop: 'imageinfo', iiprop: 'url', iiurlwidth: '96', titles: files.slice(i, i + 50).map(f => 'File:' + f).join('|') });
+      const back = {}; for (const n of r?.query?.normalized || []) back[n.to] = n.from;
+      for (const p of Object.values(r?.query?.pages || {})) { const u = p.imageinfo?.[0]?.thumburl || p.imageinfo?.[0]?.url; if (u) url[(back[p.title] || p.title).replace(/^File:/, '')] = u; }
+      await sleep(2500);
+    }
+    // 3) región y país de la página del equipo
+    const pages = [...new Set(Object.values(out).map(t => t.page))];
+    const meta = {};
+    for (let i = 0; i < pages.length; i += 50) {
+      const r = await lq({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', redirects: '1', titles: pages.slice(i, i + 50).join('|') });
+      const red = {}; for (const x of r?.query?.redirects || []) red[x.to] = x.from;
+      for (const x of r?.query?.normalized || []) red[x.to] = red[x.to] || x.from;
+      for (const p of Object.values(r?.query?.pages || {})) {
+        const t = p.revisions?.[0]?.slots?.main?.['*'] || '';
+        const ib = t.slice(t.indexOf('{{Infobox team'), t.indexOf('{{Infobox team') + 3000);
+        const cap = v => String(v || '').replace(/\[\[|\]\]|\{\{[^}]*\}\}/g, '').trim().replace(/\b[a-z]/g, c => c.toUpperCase());
+        const REG = { EU: 'Europe', NA: 'North America', SA: 'South America', LATAM: 'South America', SEA: 'Southeast Asia', EA: 'East Asia' };
+        const reg = v => REG[cap(v).toUpperCase()] || cap(v);
+        meta[red[p.title] || p.title] = { region: reg(field(ib, 'region')), country: cap(field(ib, 'location')) };
+      }
+      await sleep(2500);
+    }
+    // 4) los logos se guardan con los datos (Liquipedia no permite enlazarlos desde otras webs): solo los nuevos
+    fs.mkdirSync(LOGOS, { recursive: true });
+    let got = 0;
+    for (const t of Object.values(out)) {
+      const u = url[t.fd] || url[t.fl] || '';
+      Object.assign(t, meta[t.page] || {});
+      delete t.fd; delete t.fl;
+      if (!u) continue;
+      const file = decodeURIComponent(u.split('/').pop()).replace(/[^A-Za-z0-9._-]/g, '_');
+      if (!fs.existsSync(path.join(LOGOS, file))) {
+        try {
+          const r = await fetch(u, { headers: { 'User-Agent': UA } });
+          if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) continue;
+          fs.writeFileSync(path.join(LOGOS, file), Buffer.from(await r.arrayBuffer())); got++;
+          await sleep(400);
+        } catch { continue; }
+      }
+      t.logo = file;
+    }
+    console.log(`[equipos] ${got} logos nuevos descargados`);
+    tinfo = { fetched: Date.now(), t: out };
+    saveF('teaminfo.json', tinfo); dbCache = null;
+    console.log(`[equipos] ${Object.keys(out).length} equipos de ${names.length} con ficha en Liquipedia, ${Object.values(out).filter(t => t.logo).length} con logo`);
+  } catch (e) { console.log('[equipos] ERROR ' + e.message); }
+}
+
 async function fetchInfo(force) {
   if (!force && Object.keys(binfo.b || {}).length && Date.now() - binfo.fetched < 24 * 36e5) return;
   try {
@@ -318,22 +427,22 @@ async function fetchInfo(force) {
 
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
-  // datos guardados antes de apuntar quién tenía first pick: se vuelven a descargar
-  const hasFp = tourney.sets.length && 'late' in tourney.sets[0];
-  if (!force && hasFp && Date.now() - tourney.fetched < 12 * 36e5) return;
+  // datos de una versión anterior (sin torneos de terceros ni bans globales): se vuelven a descargar
+  if (!force && tourney.v === 2 && Date.now() - tourney.fetched < 12 * 36e5) return;
   status.tourneyRunning = true; status.tourneyError = null;
   try {
-    const y = new Date().getFullYear();
-    const titles = new Set();
-    for (const yr of [y, y - 1]) {
-      const r = await lq({ action: 'query', list: 'search', srsearch: `insource:"t1b1" intitle:${yr}`, srlimit: '200', srprop: '' });
-      for (const s of r?.query?.search || []) {
-        const t = s.title;
-        if ((t.startsWith('Brawl Stars Championship/') || t.startsWith('Brawl Stars World Finals/')) && !/Showmatch/i.test(t)) titles.add(t);
-      }
+    // todas las páginas de Liquipedia con drafts (picks y bans) editadas en el periodo: oficiales y de terceros
+    const found = new Map();
+    for (let off = 0; off < 5000;) {
+      const r = await lq({ action: 'query', list: 'search', srsearch: 'insource:"t1b1"', srlimit: '500', sroffset: String(off), srprop: 'timestamp' });
+      for (const x of r?.query?.search || []) found.set(x.title, x.timestamp);
       await sleep(2500);
+      if (!r?.continue?.sroffset) break;
+      off = r.continue.sroffset;
     }
-    const list = [...titles], sets = [];
+    const since = Date.now() - cfg.tourneyDays * 864e5;
+    const titles = [...found].filter(([t, ts]) => Date.parse(ts) >= since && !/Showmatch/i.test(t)).map(e => e[0]);
+    const list = titles, sets = [];
     for (let i = 0; i < list.length; i += 25) {
       const r = await lq({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', titles: list.slice(i, i + 25).join('|') });
       for (const p of Object.values(r?.query?.pages || {})) {
@@ -342,7 +451,7 @@ async function fetchTourney(force) {
       }
       await sleep(2500);
     }
-    tourney = { fetched: Date.now(), pages: list.length, sets };
+    tourney = { v: 2, fetched: Date.now(), pages: list.length, sets };
     saveF('tourney.json', tourney);
     statsCache.clear(); dbCache = null;
     console.log(`[torneos] ${sets.length} mapas jugados en ${list.length} torneos`);
@@ -362,7 +471,7 @@ function idByNorm() {
 // Clasificatorios y Matcherino: solo semifinales y final (s.late)
 const EXCLUDE = /qualif|road to|matcherino|open/i;
 const keepTour = t => !EXCLUDE.test(t || '');
-const keepSet = s => keepTour(s.tour) || s.late;
+const keepSet = s => (!s.tier || s.tier === 'o') && (keepTour(s.tour) || s.late);
 // Liquipedia a veces escribe el mapa con otras mayúsculas ("Case of The Mondays"): se usa el nombre de la API
 function mapCanon() {
   const m = new Map();
@@ -421,13 +530,13 @@ async function loadRemote() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const snap = await r.json();
     remote = snap; remoteError = null;
-    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.info) binfo = snap.info; if (snap.classes) { classes = snap.classes; setClasses(classes); }
+    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.info) binfo = snap.info; if (snap.teamInfo) tinfo = snap.teamInfo; if (snap.classes) { classes = snap.classes; setClasses(classes); }
     statsCache.clear(); dbCache = null;
     try { saveF('remote.json', snap); } catch { /* caché opcional */ }
     console.log(`[remoto] estadísticas de ${new Date(snap.generated).toLocaleString('es-ES')}: ${snap.stats.games} partidas Masters/Pro`);
   } catch (e) {
     remoteError = 'No se pudieron descargar las estadísticas: ' + e.message;
-    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; if (c.info) binfo = c.info; statsCache.clear(); dbCache = null; } }
+    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; if (c.info) binfo = c.info; if (c.teamInfo) tinfo = c.teamInfo; statsCache.clear(); dbCache = null; } }
   }
 }
 
@@ -493,7 +602,8 @@ function computeStats() {
 
 // Scrims agrupadas en sets (como en las herramientas de los equipos): mismos dos lados, partidas seguidas (< 2 h entre ellas).
 function scrimSets(limit = 40) {
-  const side = (team, names) => team || names.join(' · ');
+  // lado sin equipo conocido: sus jugadores en orden alfabético (el registro los da en distinto orden en cada partida)
+  const side = (team, names) => team || [...names].sort((x, y) => x.localeCompare(y)).join(' · ');
   const sets = [];
   const open = new Map();
   for (const g of [...scrims].sort((a, b) => a.t - b.t)) {
@@ -504,7 +614,11 @@ function scrimSets(limit = 40) {
     const aWon = a === A;
     if (aWon) st.sa++; else st.sb++;
     st.t = g.t;
-    st.games.push({ t: g.t, map: g.map, mode: g.mode, a: aWon ? g.w : g.l, b: aWon ? g.l : g.w, aWon });
+    // verificación: cuántos jugadores del directorio de ese equipo había en cada lado (con sus tags)
+    const vf = (team, tg) => (team && tg ? tg.filter(x => (teamTags.get(x) || []).includes(team)).length : team ? 2 : 0);
+    const vw = vf(g.wTeam, g.wtg), vl = vf(g.lTeam, g.ltg);
+    st.games.push({ t: g.t, map: g.map, mode: g.mode, a: aWon ? g.w : g.l, b: aWon ? g.l : g.w, aWon,
+      na: aWon ? g.wn : g.ln, nb: aWon ? g.ln : g.wn, va: aWon ? vw : vl, vb: aWon ? vl : vw });
   }
   return sets.sort((x, y) => y.t - x.t).slice(0, limit).map(st => ({ ...st, known: [!!st.ka, !!st.kb], games: limit === Infinity ? st.games : st.games.slice(-12) }));
 }
@@ -513,21 +627,34 @@ function scrimSets(limit = 40) {
 //   serie   { k: 't' torneo | 's' scrim, t: fecha, ev: torneo, a, b: equipos, sa, sb: mapas/partidas ganados, kn: [equipo a conocido, b], g: partidas }
 //   partida { m: mapa, mo: modo, a, b: ids de los 3 brawlers de cada lado, ba, bb: bans, sa, sb: resultado, fp: quién tuvo first pick (1 = a, 2 = b) }
 // Torneos: igual que en las estadísticas (sin clasificatorios ni Matcherino salvo semis y finales).
+// Nombre oficial de un equipo según Liquipedia ("navi" → "Natus Vincere"); si no lo conoce, el nombre tal cual
+const tKey = n => String(n || '').toLowerCase().replace(/\s+/g, ' ').trim();
+let tByName = null, tByNameOf = null;
+const teamCanon = n => {
+  if (tByNameOf !== tinfo) { tByName = {}; for (const t of Object.values(tinfo.t || {})) tByName[tKey(t.name)] = t; tByNameOf = tinfo; }
+  return (tinfo.t?.[tKey(n)] || tByName[tKey(n)])?.name || n;
+};
 function compDB() {
   const ids = idByNorm(), canon = mapCanon(), cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const series = [], byKey = new Map();
+  const pid = l => (l || []).map(n => ids[n] || 0);
   for (const s of tourney.sets) {
-    if (s.date < cutoff || !keepSet(s)) continue;
+    if (s.date < cutoff) continue;
     const key = s.tour + '|' + s.t1 + '|' + s.t2 + '|' + s.date;
     let se = byKey.get(key);
-    if (!se) { se = { k: 't', t: s.date, ev: s.tour, a: s.t1, b: s.t2, sa: 0, sb: 0, kn: [1, 1], g: [] }; byKey.set(key, se); series.push(se); }
-    const pid = l => l.map(n => ids[n] || 0);
-    se.g.push({ m: canon(s.map), mo: s.mode, a: pid(s.p1), b: pid(s.p2), ba: pid(s.b1).filter(Boolean), bb: pid(s.b2).filter(Boolean), sa: s.s1, sb: s.s2, fp: s.fp || 0 });
+    if (!se) {
+      se = { k: 't', tier: s.tier || 'o', late: s.late ? 1 : 0, t: s.date, ev: s.tour, page: s.page || '', a: teamCanon(s.t1), b: teamCanon(s.t2), sa: 0, sb: 0, kn: [1, 1], g: [],
+        gb: [pid(s.gb1).filter(Boolean), pid(s.gb2).filter(Boolean)], mvp: s.mvp || '', vod: s.vod || '', bo: s.bo || 0 };
+      byKey.set(key, se); series.push(se);
+    }
+    se.g.push({ m: canon(s.map), mo: s.mode, a: pid(s.p1), b: pid(s.p2), ba: pid(s.b1).filter(Boolean), bb: pid(s.b2).filter(Boolean), sa: s.s1, sb: s.s2, fp: s.fp || 0, pk: s.pk ?? -1, vod: s.mvod || '' });
     if (s.s1 > s.s2) se.sa++; else if (s.s2 > s.s1) se.sb++;
   }
   for (const st of scrimSets(Infinity)) {
-    series.push({ k: 's', t: st.start, ev: 'Scrim', a: st.ka || st.a, b: st.kb || st.b, sa: st.sa, sb: st.sb, kn: st.known.map(Number),
-      g: st.games.map(g => ({ m: g.map, mo: g.mode, a: g.a, b: g.b, sa: g.aWon ? 1 : 0, sb: g.aWon ? 0 : 1 })) });
+    // verificación del lado: el mínimo de jugadores del directorio en sus partidas (3 = los tres titulares)
+    const v = side => Math.min(...st.games.map(g => (side ? g.vb : g.va) ?? 0));
+    series.push({ k: 's', t: st.start, ev: 'Scrim', a: st.ka ? teamCanon(st.ka) : st.a, b: st.kb ? teamCanon(st.kb) : st.b, sa: st.sa, sb: st.sb, kn: st.known.map(Number), v: [v(0), v(1)],
+      g: st.games.map(g => ({ t: g.t, m: g.map, mo: g.mode, a: g.a, b: g.b, sa: g.aWon ? 1 : 0, sb: g.aWon ? 0 : 1, na: g.na, nb: g.nb })) });
   }
   return series.sort((x, y) => y.t - x.t);
 }
@@ -611,11 +738,29 @@ const server = http.createServer(async (req, res) => {
   }
   if (u.pathname === '/api/scrims') return send(res, 200, remote ? (remote.scrimSets || []) : scrimSets());
   if (u.pathname === '/api/brawlinfo') return send(res, 200, binfo);
+  // Logos: de la carpeta local; si no están, se bajan una vez de la rama data (junto al snapshot) y se guardan
+  if (u.pathname.startsWith('/logos/')) {
+    const file = decodeURIComponent(u.pathname.slice(7)).replace(/[^A-Za-z0-9._-]/g, '_');
+    const f = path.join(LOGOS, file);
+    const type = /\.webp$/i.test(file) ? 'image/webp' : /\.svg$/i.test(file) ? 'image/svg+xml' : /\.jpe?g$/i.test(file) ? 'image/jpeg' : 'image/png';
+    if (!fs.existsSync(f) && cfg.remote) {
+      try {
+        const r = await fetch(cfg.remote.replace(/snapshot\.json(\?.*)?$/, 'logos/' + encodeURIComponent(file)));
+        if (r.ok) { fs.mkdirSync(LOGOS, { recursive: true }); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); }
+      } catch { /* sin conexión: sin logo */ }
+    }
+    if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'max-age=86400' });
+    return fs.createReadStream(f).pipe(res);
+  }
   if (u.pathname === '/api/db') {
     if (!dbCache) dbCache = remote?.db || compDB();
     const mapIds = { ...(remote?.mapIds || {}) }; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
-    const teams = remote?.teams || TEAMS.map(t => ({ team: t.team, tier: t.tier }));
-    return send(res, 200, { series: dbCache, mapIds, teams, generated: remote?.generated || Date.now() });
+    const teams = (remote?.teams || TEAMS.map(t => ({ team: t.team, tier: t.tier }))).map(t => ({ ...t, team: teamCanon(t.team) }));
+    const roster = {}; for (const t of TEAMS) roster[teamCanon(t.team).toLowerCase()] = t.players.map(p => p[0]);
+    for (const t of remote?.teams || []) if (t.players) roster[teamCanon(t.team).toLowerCase()] = t.players;
+    const ti = { ...(tinfo.t || {}) }; for (const t of Object.values(tinfo.t || {})) if (!ti[tKey(t.name)]) ti[tKey(t.name)] = t;
+    return send(res, 200, { series: dbCache, mapIds, teams, teamInfo: ti, roster, generated: remote?.generated || Date.now() });
   }
   if (u.pathname === '/api/refresh' && req.method === 'POST') { cycle(); fetchTourney(true); return send(res, 202, { ok: true }); }
   serveStatic(u, res);
@@ -635,11 +780,12 @@ async function collectOnce() {
   await fetchInfo(false);
   if (!cfg.token) status.lastError = 'Falta el secreto BS_TOKEN en GitHub';
   await cycle();
+  await fetchTeamInfo(false);
   const s = computeStats();
   const { tourney: _t, ...stats } = s;
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const mapIds = {}; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
-  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), db: compDB(), info: binfo, teams: TEAMS.map(t => ({ team: t.team, tier: t.tier })),
+  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), db: compDB(), info: binfo, teamInfo: tinfo, teams: TEAMS.map(t => ({ team: teamCanon(t.team), tier: t.tier, players: t.players.map(p => p[0]) })),
     tourney: { fetched: tourney.fetched, pages: tourney.pages, sets: tourney.sets.filter(x => x.date >= cutoff) },
     collector: { players: players.size, proPlayers: teamTags.size, proCrawled: status.proCrawled, scrims: scrims.length, scrimsAdded: status.scrimsAdded, crawled: status.crawled, added: status.added, lastError: status.lastError, tourneyError: status.tourneyError, typesSeen: status.typesSeen, apiMode: apiBase === PROXY ? 'proxy' : 'directo', battles: battles.length } };
   fs.writeFileSync(path.join(HOME, 'snapshot.json'), JSON.stringify(snap));
@@ -656,7 +802,7 @@ else server.listen(cfg.port, '127.0.0.1', () => {
     loadRemote(); setInterval(loadRemote, 10 * 60e3);
     return;
   }
-  fetchTourney(false); fetchInfo(false);
+  fetchTourney(false).then(() => fetchTeamInfo(false)); fetchInfo(false);
   setInterval(() => { fetchTourney(false); fetchInfo(false); }, 6 * 36e5);
   if (cfg.token) { cycle(); timer = setInterval(cycle, cfg.every * 60e3); }
   else console.log('Falta la clave de la API: ponla en la app.');

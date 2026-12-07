@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { makeModel } from './model.js';
 import { CLS, role, modeName, TIPS, img, mapImg, setClasses } from './roles.js';
 import { tr, setLang, loc, fmt, mapName } from './i18n.js';
 import { Portrait } from './ui.jsx';
-import { Hub, Partidas } from './Hub.jsx';
+import { Layout } from './pro/Layout.jsx';
+import { filterSeries, aggregate } from './pro/data.js';
+import { teamOf } from './pro/kit.jsx';
+import * as P from './pro/pages.jsx';
+
+const ShellCtx = createContext(null);
 
 // Las recomendaciones simulan el draft entero: se guardan por estado para no recalcular en cada tecla.
 const cacheStore = new WeakMap();
@@ -11,9 +16,9 @@ const cached = (st, k, f) => { let m = cacheStore.get(st); if (!m) cacheStore.se
 
 const KEY = 'draftRanked.v2';
 // src: 'comp' (competitivo: torneos + scrims) o 'ranked' (competitivo + Ranked Masters III+). lang: 'es' / 'en'.
-const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'], src: 'comp', lang: 'es', tab: 'hub' };
+const initial = { step: 'map', map: null, bans: [], first: true, picks: [], names: ['Yo', 'Amigo 1', 'Amigo 2'], src: 'comp', lang: 'es', page: 'overview', pp: {}, f: { days: 90, src: 'all' } };
 // Solo competitivo por ahora (torneos + scrims, con Ranked de respaldo)
-const loadState = () => { try { return { ...initial, ...JSON.parse(localStorage.getItem(KEY) || '{}'), src: 'comp' }; } catch { return initial; } };
+const loadState = () => { try { const s = { ...initial, ...JSON.parse(localStorage.getItem(KEY) || '{}'), src: 'comp' }; return { ...s, pp: { ...s.pp, open: undefined } }; } catch { return initial; } };
 const ORDER = first => (first ? ['A', 'B', 'B', 'A', 'A', 'B'] : ['B', 'A', 'A', 'B', 'B', 'A']);
 const wrCls = w => (w >= 0.53 ? 'hi' : w >= 0.48 ? 'mid' : 'lo');
 const pct = x => (x * 100).toFixed(1) + '%';
@@ -29,7 +34,6 @@ export default function App() {
   const [q, setQ] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [db, setDb] = useState(null);
-  const [focus, setFocus] = useState(null);
   setLang(S.lang);
   const set = patch => setS(s => ({ ...s, ...(typeof patch === 'function' ? patch(s) : patch) }));
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* sin almacenamiento */ } }, [S]);
@@ -55,6 +59,13 @@ export default function App() {
   const mapLabel = n => mapName(n);
   const allIds = brawlers.map(b => b.id);
 
+  // ---------- Parte competitiva: filtros globales y agregados ----------
+  const list = useMemo(() => (db ? filterSeries(db.series, S.f) : []), [db, S.f.days, S.f.src]);
+  const Agg = useMemo(() => aggregate(list), [list]);
+  const go = (page, pp = {}) => { set({ page, pp }); window.scrollTo(0, 0); document.querySelector('.content')?.scrollTo(0, 0); };
+  const X = { db, A: Agg, list, nice, names, go, f: S.f };
+  const shell = { page: S.page, go, lang: S.lang, setLang: l => set({ lang: l }), f: S.f, setF: f => set({ f }), db, status };
+
   if (status?.offline) return <Shell><div className="panel"><h2>{tr('No hay servidor', 'No server')}</h2><p>{tr('Arranca la app con', 'Start the app with')} <code>npm start</code> {tr('y abre', 'and open')} <code>http://localhost:5178</code>.</p></div></Shell>;
   if (status && !status.hasToken) return <Shell><Setup /></Shell>;
   const keyProblem = !!(status && !status.remote && status.lastError && status.lastError.startsWith('403'));
@@ -74,36 +85,43 @@ export default function App() {
     setQ('');
   };
 
+  const dctx = { ...shell, page: 'draft', title: tr('Asistente de draft', 'Draft assistant'), crumbs: null };
   const header = (
-    <header className="top">
-      <div>
-        <h1 className="brand"><img src="/logo.png" alt="" width="56" height="56" />OutDrafted</h1>
-        <DataLine status={status} />
-      </div>
-      <div className="topright">
-        <nav className="tabs" aria-label={tr('Secciones', 'Sections')}>
-          {[['hub', 'Hub'], ['games', tr('Partidas', 'Games')], ['draft', 'Draft']].map(([k, l]) => (
-            <button key={k} className="tab" aria-pressed={S.tab === k} onClick={() => set({ tab: k })}>{l}</button>
-          ))}
-        </nav>
-        <div className="seg lang" role="group" aria-label={tr('Idioma', 'Language')}>
-          <button aria-pressed={S.lang === 'es'} onClick={() => set({ lang: 'es' })}>ESP</button>
-          <button aria-pressed={S.lang === 'en'} onClick={() => set({ lang: 'en' })}>ENG</button>
-        </div>
-      </div>
-      {S.tab === 'draft' && <nav className="steps">
+    <header className="dsteps">
+      <nav className="steps">
         {[['map', tr('1 · Mapa', '1 · Map')], ['bans', '2 · Bans'], ['draft', '3 · Draft']].map(([k, l]) => (
           <button key={k} aria-pressed={S.step === k} disabled={k !== 'map' && !S.map} onClick={() => set({ step: k })}>{l}</button>
         ))}
         {!status?.remote && <button aria-pressed={showKey} onClick={() => setShowKey(v => !v)}>{tr('Clave API', 'API key')}</button>}
-      </nav>}
+      </nav>
       {(showKey || keyProblem) && <div style={{ flexBasis: '100%' }}><Setup again problem={keyProblem} status={status} /></div>}
     </header>
   );
 
-  // ---------- Pestañas Hub y Partidas ----------
-  if (S.tab === 'hub') return <Shell>{header}<Hub db={db} names={names} nice={nice} openSeries={s => { setFocus(s); set({ tab: 'games' }); }} /></Shell>;
-  if (S.tab === 'games') return <Shell>{header}<Partidas db={db} names={names} nice={nice} focus={focus} setFocus={setFocus} /></Shell>;
+  // ---------- Parte competitiva ----------
+  if (S.page !== 'draft') {
+    const pp = S.pp || {};
+    const T = k => teamOf(db, k).name;
+    const pages = {
+      overview: ['Dashboard', null, () => <P.Overview X={X} />],
+      teams: [tr('Equipos', 'Teams'), null, () => <P.Teams X={X} />],
+      team: [T(pp.team), [[tr('Equipos', 'Teams'), 'teams']], () => <P.TeamPage key={pp.team} X={X} k={pp.team} />],
+      h2h: ['Head to Head', null, () => <P.H2H key={(pp.a || '') + (pp.b || '')} X={X} a={pp.a} b={pp.b} />],
+      brawlers: ['Brawlers', null, () => <P.Brawlers X={X} />],
+      brawler: [nice(pp.br), [['Brawlers', 'brawlers']], () => <P.BrawlerPage key={pp.br} X={X} id={pp.br} />],
+      maps: [tr('Mapas', 'Maps'), null, () => <P.Maps X={X} />],
+      map: [pp.map, [[tr('Mapas', 'Maps'), 'maps']], () => <P.MapPage key={pp.map} X={X} m={pp.map} />],
+      bans: [tr('Bans', 'Ban intel'), null, () => <P.Bans X={X} />],
+      comps: [tr('Composiciones', 'Compositions'), null, () => <P.Comps X={X} />],
+      matches: [tr('Partidas', 'Matches'), null, () => <P.Matches key={pp.open ? pp.open.t : 'm'} X={X} open={pp.open} />],
+    };
+    const [title, crumbs, render] = pages[S.page] || pages.overview;
+    return (
+      <ShellCtx.Provider value={{ ...shell, title, crumbs }}>
+        <Shell>{!db ? <div className="empty">{tr('Cargando la base de datos competitiva…', 'Loading the competitive database…')}</div> : render()}</Shell>
+      </ShellCtx.Provider>
+    );
+  }
 
   // ---------- Paso 1: mapa ----------
   if (S.step === 'map') {
@@ -112,7 +130,7 @@ export default function App() {
     const byMode = {};
     for (const m of list) (byMode[m.mode] ||= []).push(m);
     return (
-      <Shell>{header}
+      <ShellCtx.Provider value={dctx}><Shell>{header}
         <section className="panel">
           <div className="row"><h2>{tr('Elige el mapa', 'Pick the map')}</h2><input type="search" placeholder={tr('Buscar mapa…', 'Search map…')} value={q} onChange={e => setQ(e.target.value)} aria-label={tr('Buscar mapa', 'Search map')} /></div>
           <p className="sub">{!recent.length ? tr('Cargando mapas…', 'Loading maps…') : tr('Mapas que han jugado los equipos pro en las últimas 3 semanas.', 'Maps the pro teams played in the last 3 weeks.')}</p>
@@ -127,7 +145,7 @@ export default function App() {
             </div>
           ))}
         </section>
-      </Shell>
+      </Shell></ShellCtx.Provider>
     );
   }
 
@@ -155,7 +173,7 @@ export default function App() {
   if (S.step === 'bans') {
     const sug = M ? M.banList(brawlers.map(b => b.id).filter(id => !S.bans.includes(id)), S.first).slice(0, 8) : [];
     return (
-      <Shell>{header}
+      <ShellCtx.Provider value={dctx}><Shell>{header}
         <MapBanner info={mapInfo} name={S.map} st={st} />
         {M && <MapComps M={M} nice={nice} names={names} />}
         <div className="two">
@@ -180,7 +198,7 @@ export default function App() {
           </section>
           {grid}
         </div>
-      </Shell>
+      </Shell></ShellCtx.Provider>
     );
   }
 
@@ -246,7 +264,7 @@ export default function App() {
   };
 
   return (
-    <Shell>{header}
+    <ShellCtx.Provider value={dctx}><Shell>{header}
       <section className="board">
         <div className="team b"><h2>{tr('Nosotros', 'Us')}</h2>{slots('A', A, la)}</div>
         <div className="mid">
@@ -267,7 +285,7 @@ export default function App() {
       <details className="panel names"><summary>{tr('Nombres del equipo', 'Team names')}</summary>
         <div className="row">{[0, 1, 2].map(i => <label key={i}>Pick {i + 1}<input value={S.names[i]} onChange={e => set(s => { const n = [...s.names]; n[i] = e.target.value.slice(0, 20); return { names: n }; })} /></label>)}</div>
       </details>
-    </Shell>
+    </Shell></ShellCtx.Provider>
   );
 }
 
@@ -413,4 +431,9 @@ function Setup({ again, problem, status }) {
   );
 }
 
-function Shell({ children }) { return <div className="wrap">{children}</div>; }
+// Marco común: la parte competitiva y el asistente de draft van dentro del mismo panel con barra lateral
+function Shell({ children }) {
+  const c = useContext(ShellCtx);
+  if (!c) return <div className="wrap">{children}</div>;
+  return <Layout {...c}>{children}</Layout>;
+}
