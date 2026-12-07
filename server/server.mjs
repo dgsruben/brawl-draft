@@ -15,6 +15,7 @@ import zlib from 'node:zlib';
 import { role, setClasses } from '../src/roles.js';
 import { trainFM, validate } from './fm.mjs';
 import { buildStats as buildStatsRaw, mapView, EMPTY } from './stats.mjs';
+import { fetchBrawlInfo } from './brawlinfo.mjs';
 
 const HOME = process.env.BRAWLDRAFT_HOME || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'BrawlDraft');
 const DATA = path.join(HOME, 'data');
@@ -76,6 +77,7 @@ function teamOf(tags) {
   return best ? best[0] : null;
 }
 let scrims = readJSON(df('scrims.json'), []);
+let binfo = readJSON(df('brawlinfo.json'), { fetched: 0, b: {} }); // ficha técnica de cada brawler (Liquipedia)
 const scrimSeen = new Set(scrims.map(s => s.k));
 const status = { running: false, lastRun: null, lastError: null, crawled: 0, added: 0, scrimsAdded: 0, proCrawled: 0, typesSeen: {}, progress: 0, tourneyError: null, tourneyRunning: false };
 const statsCache = new Map();
@@ -305,6 +307,15 @@ async function fetchClasses() {
   } catch (e) { console.log('[clases] ERROR ' + e.message); }
 }
 
+async function fetchInfo(force) {
+  if (!force && Object.keys(binfo.b || {}).length && Date.now() - binfo.fetched < 24 * 36e5) return;
+  try {
+    const n = await fetchBrawlInfo(lq, sleep);
+    binfo = n; saveF('brawlinfo.json', binfo);
+    console.log('[fichas] ' + Object.keys(binfo.b).length + ' brawlers con ficha técnica');
+  } catch (e) { console.log('[fichas] ERROR ' + e.message); }
+}
+
 async function fetchTourney(force) {
   if (status.tourneyRunning) return;
   // datos guardados antes de apuntar quién tenía first pick: se vuelven a descargar
@@ -410,13 +421,13 @@ async function loadRemote() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const snap = await r.json();
     remote = snap; remoteError = null;
-    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.classes) { classes = snap.classes; setClasses(classes); }
+    brawlers = snap.brawlers || brawlers; tourney = snap.tourney || tourney; if (snap.info) binfo = snap.info; if (snap.classes) { classes = snap.classes; setClasses(classes); }
     statsCache.clear(); dbCache = null;
     try { saveF('remote.json', snap); } catch { /* caché opcional */ }
     console.log(`[remoto] estadísticas de ${new Date(snap.generated).toLocaleString('es-ES')}: ${snap.stats.games} partidas Masters/Pro`);
   } catch (e) {
     remoteError = 'No se pudieron descargar las estadísticas: ' + e.message;
-    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; statsCache.clear(); dbCache = null; } }
+    if (!remote) { const c = readJSON(df('remote.json'), null); if (c) { remote = c; brawlers = c.brawlers || brawlers; tourney = c.tourney || tourney; if (c.info) binfo = c.info; statsCache.clear(); dbCache = null; } }
   }
 }
 
@@ -599,6 +610,7 @@ const server = http.createServer(async (req, res) => {
     });
   }
   if (u.pathname === '/api/scrims') return send(res, 200, remote ? (remote.scrimSets || []) : scrimSets());
+  if (u.pathname === '/api/brawlinfo') return send(res, 200, binfo);
   if (u.pathname === '/api/db') {
     if (!dbCache) dbCache = remote?.db || compDB();
     const mapIds = { ...(remote?.mapIds || {}) }; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
@@ -620,13 +632,14 @@ async function collectOnce() {
   // Usado por la GitHub Action: torneos (si toca), una ronda de Ranked y publicar snapshot.json
   await fetchTourney(false);
   await fetchClasses();
+  await fetchInfo(false);
   if (!cfg.token) status.lastError = 'Falta el secreto BS_TOKEN en GitHub';
   await cycle();
   const s = computeStats();
   const { tourney: _t, ...stats } = s;
   const cutoff = Date.now() - cfg.tourneyDays * 864e5;
   const mapIds = {}; for (const b of [...battles, ...scrims]) if (b.mapId) mapIds[b.map] = b.mapId;
-  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), db: compDB(), teams: TEAMS.map(t => ({ team: t.team, tier: t.tier })),
+  const snap = { generated: Date.now(), brawlers, classes, rank: s.rank, stats, mapIds, scrimSets: scrimSets(), db: compDB(), info: binfo, teams: TEAMS.map(t => ({ team: t.team, tier: t.tier })),
     tourney: { fetched: tourney.fetched, pages: tourney.pages, sets: tourney.sets.filter(x => x.date >= cutoff) },
     collector: { players: players.size, proPlayers: teamTags.size, proCrawled: status.proCrawled, scrims: scrims.length, scrimsAdded: status.scrimsAdded, crawled: status.crawled, added: status.added, lastError: status.lastError, tourneyError: status.tourneyError, typesSeen: status.typesSeen, apiMode: apiBase === PROXY ? 'proxy' : 'directo', battles: battles.length } };
   fs.writeFileSync(path.join(HOME, 'snapshot.json'), JSON.stringify(snap));
@@ -643,8 +656,8 @@ else server.listen(cfg.port, '127.0.0.1', () => {
     loadRemote(); setInterval(loadRemote, 10 * 60e3);
     return;
   }
-  fetchTourney(false);
-  setInterval(() => fetchTourney(false), 6 * 36e5);
+  fetchTourney(false); fetchInfo(false);
+  setInterval(() => { fetchTourney(false); fetchInfo(false); }, 6 * 36e5);
   if (cfg.token) { cycle(); timer = setInterval(cycle, cfg.every * 60e3); }
   else console.log('Falta la clave de la API: ponla en la app.');
 });

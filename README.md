@@ -4,6 +4,7 @@ Asistente de draft de Brawl Stars: mapa → bans → picks en orden 1-2-2-1, con
 
 ## Pestañas
 - **Hub**: base de datos competitiva (torneos y scrims). Por brawler: partidas, WR, bans, en qué modos y mapas se juega, qué equipos lo usan y con quién. Por mapa: prioridad de los pros (picks y bans) y compos más jugadas. Por equipo: sus brawlers, mapas y series. Filtros por periodo y por fuente.
+- **Fichas** (dentro del Hub): todos los brawlers del juego con vida, velocidad, ataque, súper, rasgos, gadgets, habilidades estelares, hipercarga y buffies, con sus números. Datos de Liquipedia, que se actualizan una vez al día; las descripciones están en inglés.
 - **Partidas**: todas las series recogidas, con cada mapa, picks, bans y marcador. Se puede buscar por equipo, mapa, brawler o torneo.
 - **Draft**: mapa → bans → picks con la recomendación de cada paso. Torneos y scrims son la referencia; el Ranked Masters III+ solo respalda (cuenta al 15 %).
 

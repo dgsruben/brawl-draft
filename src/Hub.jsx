@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { tr, fmt, mapName, loc } from './i18n.js';
 import { modeName, mapImg } from './roles.js';
 import { Portrait } from './ui.jsx';
+import { useInfo, infoOf, Ficha, FichaTable } from './Ficha.jsx';
 import { aggregate, filterSeries, periods, top, wr, teamKey, teamName } from './db.js';
 
 const pct = x => (x * 100).toFixed(1) + '%';
@@ -34,6 +35,7 @@ export function Hub({ db, names, nice, openSeries }) {
   const [sel, setSel] = useState(null);
   const [q, setQ] = useState('');
   const { known, A } = useDB(db, f);
+  const info = useInfo();
   if (!db) return <section className="panel"><p className="sub">{tr('Cargando la base de datos…', 'Loading the database…')}</p></section>;
   const go = v => { setView(v); setSel(null); setQ(''); };
   return (
@@ -41,7 +43,7 @@ export function Hub({ db, names, nice, openSeries }) {
       <section className="panel hubhead">
         <div className="row">
           <div className="seg tabs2">
-            {[['brawlers', 'Brawlers'], ['maps', tr('Mapas', 'Maps')], ['teams', tr('Equipos', 'Teams')]].map(([k, l]) => <button key={k} aria-pressed={view === k} onClick={() => go(k)}>{l}</button>)}
+            {[['brawlers', 'Brawlers'], ['fichas', tr('Fichas', 'Stats')], ['maps', tr('Mapas', 'Maps')], ['teams', tr('Equipos', 'Teams')]].map(([k, l]) => <button key={k} aria-pressed={view === k} onClick={() => go(k)}>{l}</button>)}
           </div>
           <Filters f={f} setF={setF} />
         </div>
@@ -53,8 +55,11 @@ export function Hub({ db, names, nice, openSeries }) {
         </div>
       </section>
       {view === 'brawlers' && (sel != null
-        ? <BrawlerDetail b={A.B[sel]} A={A} names={names} nice={nice} known={known} back={() => setSel(null)} openSeries={openSeries} />
+        ? <BrawlerDetail id={sel} b={A.B[sel]} inf={infoOf(info, names[sel])} A={A} names={names} nice={nice} known={known} back={() => setSel(null)} openSeries={openSeries} />
         : <BrawlerTable A={A} names={names} nice={nice} q={q} setQ={setQ} onSel={setSel} />)}
+      {view === 'fichas' && (sel != null
+        ? <BrawlerDetail id={sel} b={A.B[sel]} inf={infoOf(info, names[sel])} A={A} names={names} nice={nice} known={known} back={() => setSel(null)} backLabel={tr('Fichas', 'Stats')} start="ficha" openSeries={openSeries} />
+        : <FichaTable info={info} ids={Object.keys(names).map(Number)} names={names} nice={nice} q={q} setQ={setQ} onSel={setSel} />)}
       {view === 'maps' && (sel != null
         ? <MapDetail m={A.Mp[sel]} A={A} db={db} names={names} nice={nice} known={known} back={() => setSel(null)} openSeries={openSeries} />
         : <MapGrid A={A} db={db} q={q} setQ={setQ} onSel={setSel} />)}
@@ -91,13 +96,26 @@ function BrawlerTable({ A, names, nice, q, setQ, onSel }) {
   );
 }
 
-function BrawlerDetail({ b, A, names, nice, known, back, openSeries }) {
+function BrawlerDetail({ id, b, inf, A, names, nice, known, back, backLabel = 'Brawlers', start = 'comp', openSeries }) {
   const modes = b ? Object.entries(b.modes).sort((x, y) => y[1][0] - x[1][0]) : [];
   const [open, setOpen] = useState(modes[0]?.[0]);
-  if (!b) return <section className="panel"><button onClick={back}>← {tr('Volver', 'Back')}</button><p className="sub">{tr('Sin datos en este periodo.', 'No data in this period.')}</p></section>;
+  const [tab, setTab] = useState(b ? start : 'ficha');
+  const head = (
+    <>
+      <div className="row"><button onClick={back}>← {backLabel}</button>
+        <div className="seg tabs2">{[['comp', tr('Competitivo', 'Competitive')], ['ficha', tr('Ficha técnica', 'Stats')]].map(([k, l]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div></div>
+    </>
+  );
+  if (!b || tab === 'ficha') return (
+    <section className="panel">
+      {head}
+      <div className="bhead"><Portrait id={id} name={names[id]} size={72} /><div><h2>{nice(id)}</h2>{!b && <div className="sub">{tr('Sin partidas competitivas en este periodo.', 'No competitive games in this period.')}</div>}</div></div>
+      {tab === 'ficha' ? <Ficha inf={inf} /> : <p className="sub">{tr('Mira su ficha técnica o cambia el periodo.', 'See its stats or change the period.')}</p>}
+    </section>
+  );
   return (
     <section className="panel">
-      <div className="row"><button onClick={back}>← Brawlers</button></div>
+      {head}
       <div className="bhead"><Portrait id={b.id} name={names[b.id]} size={72} />
         <div><h2>{nice(b.id)}</h2><div className="sub">{fmt(b.g)} {tr('partidas', 'games')} · <WR e={[b.g, b.w]} /> <WL e={[b.g, b.w]} /> · {tr('presencia', 'presence')} {A.games ? pct(b.g / A.games) : '—'} · {tr('baneado en', 'banned in')} {b.tMaps ? pct(b.ban / b.tMaps) : '—'} {tr('de los mapas de torneo', 'of tournament maps')}</div></div></div>
       <div className="two">

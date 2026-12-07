@@ -187,3 +187,13 @@ label{display:grid;gap:4px;font-size:13px;color:var(--mut);font-weight:800}
 .sbody{display:grid;gap:8px;padding:0 10px 10px}
 .bans{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:4px 10px 0}
 @media(max-width:700px){.shead{grid-template-columns:auto minmax(0,1fr)}.shead .sev,.shead small{display:none}.grow{grid-template-columns:1fr;justify-items:center}.gside.r{justify-content:center}.tbl .mini{display:none}}
+/* Ficha técnica */
+.ficha{display:grid;gap:10px}
+.ficha h3{margin:8px 0 0}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.fcard{background:rgba(0,0,0,.28);border:3px solid #000;border-radius:14px;padding:10px 12px;display:grid;gap:6px;align-content:start}
+.fname{font-family:"Lilita One",Impact,sans-serif;font-size:19px;line-height:1.15;display:flex;gap:8px;align-items:center;flex-wrap:wrap;text-shadow:0 2px 0 #000}
+.fkind{font-family:Nunito,sans-serif;font-size:11px;font-weight:900;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:2px solid #000;background:var(--yel);color:#000;text-shadow:none}
+.fdesc{margin:0;font-size:14px;font-weight:700;color:#dfe8ff}
+.fstats{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;margin:0;font-size:13px}
+.fstats dt{color:var(--mut);font-weight:800}.fstats dd{margin:0;font-weight:800}
